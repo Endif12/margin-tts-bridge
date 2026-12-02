@@ -56,11 +56,14 @@ public class BridgeService extends Service implements HttpBridge.Routes {
 
     private final Object lock = new Object();
     private final List<String> sentences = new ArrayList<>();
+    private final List<Integer> markAt = new ArrayList<>();
+    private final List<String> markChapter = new ArrayList<>();
     private final Map<Integer, File> prepared = new HashMap<>();
     private final Set<Integer> pending = new HashSet<>();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService synth = Executors.newFixedThreadPool(2);
 
+    private String bookTitle = "";
     private String mode = "azure";
     private String azKey = "";
     private String azRegion = "eastasia";
@@ -163,6 +166,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             return "{\"ok\":true,\"playing\":" + playing + ",\"paused\":" + paused
                     + ",\"index\":" + index + ",\"total\":" + sentences.size()
                     + ",\"done\":" + done + ",\"chars\":" + chars
+                    + ",\"title\":" + HttpBridge.json(bookTitle)
+                    + ",\"chapter\":" + HttpBridge.json(currentChapter())
                     + ",\"error\":" + HttpBridge.json(error) + "}";
         }
     }
@@ -176,19 +181,33 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         for (int i = 0; i < arr.length(); i++) list.add(arr.getString(i));
         JSONObject az = o.optJSONObject("azure");
         final String m = o.optString("mode", "azure");
+        final String title = o.optString("title", "");
+        final JSONArray marks = o.optJSONArray("marks");
         final String key = az == null ? "" : az.optString("key", "");
         final String region = az == null ? "eastasia" : az.optString("region", "eastasia");
         final String voice = az == null ? "zh-CN-XiaoxiaoNeural" : az.optString("voice", "zh-CN-XiaoxiaoNeural");
         final float r = (float) o.optDouble("rate", 1.0);
         final int start = o.optInt("start", 0);
-        main.post(() -> doPlay(list, m, key, region, voice, r, start));
+        main.post(() -> doPlay(list, m, title, marks, key, region, voice, r, start));
         return "{\"ok\":true,\"total\":" + list.size() + "}";
     }
 
-    private void doPlay(List<String> list, String m, String key, String region, String voice, float r, int start) {
+    private void doPlay(List<String> list, String m, String title, JSONArray marks,
+                        String key, String region, String voice, float r, int start) {
         synchronized (lock) {
             stopInternal();
             mode = m;
+            bookTitle = title == null ? "" : title;
+            markAt.clear();
+            markChapter.clear();
+            if (marks != null) {
+                for (int i = 0; i < marks.length(); i++) {
+                    JSONObject mark = marks.optJSONObject(i);
+                    if (mark == null) continue;
+                    markAt.add(mark.optInt("at", 0));
+                    markChapter.add(mark.optString("chapter", ""));
+                }
+            }
             azKey = key;
             azRegion = region;
             azVoice = voice;
@@ -487,6 +506,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             stopInternal();
             index = 0;
             sentences.clear();
+            bookTitle = "";
+            markAt.clear();
+            markChapter.clear();
             prepared.clear();
             pending.clear();
             clearCacheFiles();
@@ -591,6 +613,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
 
     private void updateSessionState() {
         if (session == null) return;
+        updateMetadata();
         int state;
         synchronized (lock) {
             if (paused) state = PlaybackState.STATE_PAUSED;
@@ -618,8 +641,37 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
     }
 
-    private void createChannel() {
-        if (Build.VERSION.SDK_INT < 26) return;
+    private String currentChapter() {
+        String ch = "";
+        for (int i = 0; i < markAt.size(); i++) {
+            if (markAt.get(i) <= index) ch = markChapter.get(i);
+            else break;
+        }
+        return ch;
+    }
+
+    private void updateMetadata() {
+        if (session == null) return;
+        String ch;
+        String title;
+        String album;
+        synchronized (lock) {
+            ch = currentChapter();
+            album = bookTitle;
+        }
+        title = ch.isEmpty() ? (album.isEmpty() ? "Margin Reader 朗读" : album) : ch;
+        try {
+            android.media.MediaMetadata md = new android.media.MediaMetadata.Builder()
+                    .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, title)
+                    .putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, "朗读桥")
+                    .putString(android.media.MediaMetadata.METADATA_KEY_ALBUM, album)
+                    .build();
+            session.setMetadata(md);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void createChannel() {        if (Build.VERSION.SDK_INT < 26) return;
         NotificationManager nm = getSystemService(NotificationManager.class);
         NotificationChannel ch = new NotificationChannel(CHANNEL, "朗读桥", NotificationManager.IMPORTANCE_LOW);
         ch.setDescription("原生朗读服务");
@@ -644,16 +696,21 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private Notification buildNotification() {
         boolean isPlaying;
         boolean isPaused;
+        String title;
+        String text;
         synchronized (lock) {
             isPlaying = playing;
             isPaused = paused;
+            title = bookTitle.isEmpty() ? "朗读桥" : bookTitle;
+            String ch = currentChapter();
+            text = !ch.isEmpty() ? ch : (isPlaying ? (isPaused ? "已暂停" : "正在朗读") : "待命");
         }
         PendingIntent open = PendingIntent.getActivity(this, 10,
                 new Intent(this, MainActivity.class), pendingFlags());
         Notification.Builder b = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle("朗读桥")
-                .setContentText(isPlaying ? (isPaused ? "已暂停" : "正在朗读") : "待命")
+                .setContentTitle(title)
+                .setContentText(text)
                 .setContentIntent(open)
                 .setOnlyAlertOnce(true)
                 .setOngoing(isPlaying && !isPaused)

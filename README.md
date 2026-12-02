@@ -2,6 +2,7 @@
 
 把 **Azure 云端语音** 或 **手机自带离线语音** 借给 Obsidian 的 [Margin Reader](https://github.com/Endif12/margin-reader) 插件，用原生前台服务播放，解决 WebView 做不到的两件事：
 
+- **通知栏与锁屏**：显示书名和当前章节，播放/暂停/上一句/下一句/停止都可操作。
 - **锁屏继续播**（前台服务 + 媒体会话）
 - **耳机线控**（播放/暂停/停止/上一句/下一句）
 
@@ -28,8 +29,8 @@
 | 路由 | 方法 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
 | `/health` | GET | 无 | 探活 |
-| `/play` | POST | Bearer token | `{mode, azure:{key,region,voice}, rate, sentences:[...], start}` |
-| `/state` | GET | Bearer token | `{playing, paused, index, total, done, chars, error}` |
+| `/play` | POST | Bearer token | `{mode, azure:{key,region,voice}, rate, title, marks:[{at,chapter}], sentences:[...], start}` |
+| `/state` | GET | Bearer token | `{playing, paused, index, total, done, chars, title, chapter, error}` |
 | `/control` | POST | Bearer token | `{action: pause\|resume\|stop\|next\|prev}` |
 
 - 只绑定 `127.0.0.1`，外部网络不可达。

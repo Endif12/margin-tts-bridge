@@ -39,7 +39,7 @@ if (-not (Test-Path $ks)) {
 }
 
 Write-Host "sign..."
-$out = "$proj\dist\margin-tts-bridge-1.0.apk"
+$out = "$proj\dist\margin-tts-bridge-1.1.apk"
 & "$bt\apksigner.bat" sign --ks $ks --ks-pass pass:marginbridge --key-pass pass:marginbridge --out $out "$build\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw "apksigner failed" }
 & "$bt\apksigner.bat" verify --print-certs $out | Select-Object -First 2
