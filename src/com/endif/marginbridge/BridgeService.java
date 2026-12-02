@@ -619,8 +619,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             }
         });
         android.media.MediaMetadata.Builder md = new android.media.MediaMetadata.Builder()
-                .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, "Margin Reader 朗读")
-                .putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, "朗读桥");
+                .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, "Margin Reader 朗读");
         session.setMetadata(md.build());
         session.setActive(true);
     }
@@ -675,12 +674,16 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
         title = ch.isEmpty() ? (album.isEmpty() ? "Margin Reader 朗读" : album) : ch;
         try {
-            android.media.MediaMetadata md = new android.media.MediaMetadata.Builder()
-                    .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, title)
-                    .putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, "朗读桥")
-                    .putString(android.media.MediaMetadata.METADATA_KEY_ALBUM, album)
-                    .build();
-            session.setMetadata(md);
+            android.media.MediaMetadata.Builder md = new android.media.MediaMetadata.Builder()
+                    .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, title);
+            // Never repeat the app name (it already sits above the card) or
+            // echo the title itself: the second line only appears for a
+            // chapter, where it carries the book name.
+            if (!ch.isEmpty() && !album.isEmpty()) {
+                md.putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, album);
+                md.putString(android.media.MediaMetadata.METADATA_KEY_ALBUM, album);
+            }
+            session.setMetadata(md.build());
         } catch (Exception ignored) {
         }
     }
@@ -717,26 +720,27 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             isPaused = paused;
             title = bookTitle.isEmpty() ? "朗读桥" : bookTitle;
             String ch = currentChapter();
-            text = !ch.isEmpty() ? ch : (isPlaying ? (isPaused ? "已暂停" : "正在朗读") : "待命");
+            text = !ch.isEmpty() ? ch
+                    : (isPaused ? "已暂停" : (isPlaying ? "正在朗读" : "待命"));
         }
         PendingIntent open = PendingIntent.getActivity(this, 10,
                 new Intent(this, MainActivity.class), pendingFlags());
         Notification.Builder b = new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setSmallIcon(R.drawable.ic_stat_reader)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setContentIntent(open)
                 .setOnlyAlertOnce(true)
                 .setOngoing(isPlaying && !isPaused)
-                .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_previous,
+                .addAction(new Notification.Action.Builder(R.drawable.ic_skip_prev,
                         "上一句", action(ACTION_PREV, 11)).build())
                 .addAction(new Notification.Action.Builder(
-                        isPaused ? android.R.drawable.ic_media_play : android.R.drawable.ic_media_pause,
+                        isPaused ? R.drawable.ic_play : R.drawable.ic_pause,
                         isPaused ? "继续" : "暂停",
                         action(isPaused ? ACTION_RESUME : ACTION_PAUSE, 12)).build())
-                .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_next,
+                .addAction(new Notification.Action.Builder(R.drawable.ic_skip_next,
                         "下一句", action(ACTION_NEXT, 13)).build())
-                .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,
+                .addAction(new Notification.Action.Builder(R.drawable.ic_stop,
                         "停止", action(ACTION_STOP, 14)).build());
         if (session != null) {
             b.setStyle(new Notification.MediaStyle()

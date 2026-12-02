@@ -10,7 +10,7 @@
 
 ## 安装
 
-从本仓库的 [Releases](https://github.com/Endif12/margin-tts-bridge/releases) 下载 `margin-tts-bridge-1.0.apk`，在手机上允许「安装未知来源应用」后安装。没有上架应用商店。
+从本仓库的 [Releases](https://github.com/Endif12/margin-tts-bridge/releases) 下载 `margin-tts-bridge-1.5.apk`，在手机上允许「安装未知来源应用」后安装。没有上架应用商店。
 
 ## 使用
 
@@ -46,7 +46,7 @@
 
 ## 构建
 
-需要 JDK 17 与 Android SDK（platform 36 / build-tools 36）。不使用 Gradle：
+需要 JDK 17 与 Android SDK（platform 36 / build-tools 36）。不使用 Gradle。构建时先用 aapt2 编译 `res/`（通知栏与按钮的自定义矢量图标），因此顺序是 aapt2 → javac（含生成的 R.java）→ d8：
 
 ```
 powershell -ExecutionPolicy Bypass -File build.ps1

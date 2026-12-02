@@ -7,16 +7,21 @@ $jdk = "C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot\bin"
 $build = "$proj\build"
 Remove-Item $build -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Path "$build\classes", "$build\dex", "$proj\dist" -Force | Out-Null
-New-Item -ItemType Directory -Path "$proj\res" -Force | Out-Null
 
-Write-Host "javac..."
-$srcs = Get-ChildItem "$proj\src" -Recurse -Filter *.java | ForEach-Object { $_.FullName }
-& "$jdk\javac.exe" -encoding UTF-8 -source 8 -target 8 -classpath $androidJar -d "$build\classes" $srcs
-if ($LASTEXITCODE -ne 0) { throw "javac failed" }
+Write-Host "aapt2 compile..."
+& "$bt\aapt2.exe" compile --dir "$proj\res" -o "$build\res.zip"
+if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
 
 Write-Host "aapt2 link..."
-& "$bt\aapt2.exe" link -o "$build\base.apk" -I $androidJar --manifest "$proj\AndroidManifest.xml" --min-sdk-version 26 --target-sdk-version 34 --version-code 1 --version-name 1.0
+& "$bt\aapt2.exe" link -o "$build\base.apk" -I $androidJar -R "$build\res.zip" --java "$build\gen" --manifest "$proj\AndroidManifest.xml" --min-sdk-version 26 --target-sdk-version 34 --version-code 6 --version-name 1.5
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
+
+Write-Host "javac..."
+$srcs = @()
+$srcs += Get-ChildItem "$proj\src" -Recurse -Filter *.java | ForEach-Object { $_.FullName }
+$srcs += Get-ChildItem "$build\gen" -Recurse -Filter *.java | ForEach-Object { $_.FullName }
+& "$jdk\javac.exe" -encoding UTF-8 -source 8 -target 8 -classpath $androidJar -d "$build\classes" $srcs
+if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 Write-Host "d8..."
 $classes = Get-ChildItem "$build\classes" -Recurse -Filter *.class | ForEach-Object { $_.FullName }
@@ -39,7 +44,7 @@ if (-not (Test-Path $ks)) {
 }
 
 Write-Host "sign..."
-$out = "$proj\dist\margin-tts-bridge-1.4.apk"
+$out = "$proj\dist\margin-tts-bridge-1.5.apk"
 & "$bt\apksigner.bat" sign --ks $ks --ks-pass pass:marginbridge --key-pass pass:marginbridge --out $out "$build\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw "apksigner failed" }
 & "$bt\apksigner.bat" verify --print-certs $out | Select-Object -First 2
