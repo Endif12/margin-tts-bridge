@@ -1,0 +1,54 @@
+# 朗读桥（Margin TTS Bridge）
+
+把 **Azure 云端语音** 或 **手机自带离线语音** 借给 Obsidian 的 [Margin Reader](https://github.com/Endif12/margin-reader) 插件，用原生前台服务播放，解决 WebView 做不到的两件事：
+
+- **锁屏继续播**（前台服务 + 媒体会话）
+- **耳机线控**（播放/暂停/停止/上一句/下一句）
+
+插件通过 `127.0.0.1:8790` 回环接口把句子交给本应用；音频在本应用里原生播放，不经过 WebView。Azure Key 只在本次朗读的内存中使用，不写盘。
+
+## 安装
+
+从本仓库的 [Releases](https://github.com/Endif12/margin-tts-bridge/releases) 下载 `margin-tts-bridge-1.0.apk`，在手机上允许「安装未知来源应用」后安装。没有上架应用商店。
+
+## 使用
+
+1. 打开「朗读桥」，点 **开启桥**（会有一条常驻通知，保持运行）。
+2. 复制首页显示的 **配对 token**。
+3. Obsidian → 设置 → Margin Reader → 听书：
+   - 引擎选 **伴随 App（锁屏/耳机，Azure 或系统语音）**
+   - 地址保持 `http://127.0.0.1:8790`
+   - 粘贴 token
+   - 点 **测试**，应提示「已连接」
+   - **App 播放语音**：Azure 云端 / 手机系统语音
+4. 回书里点喇叭开始朗读。锁屏、耳机、通知栏都由系统接管；回到前台时插件会自动对齐高亮。
+
+## 接口
+
+| 路由 | 方法 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `/health` | GET | 无 | 探活 |
+| `/play` | POST | Bearer token | `{mode, azure:{key,region,voice}, rate, sentences:[...], start}` |
+| `/state` | GET | Bearer token | `{playing, paused, index, total, done, chars, error}` |
+| `/control` | POST | Bearer token | `{action: pause\|resume\|stop\|next\|prev}` |
+
+- 只绑定 `127.0.0.1`，外部网络不可达。
+- 除 `/health` 外都要求配对 token；token 首次启动随机生成。
+- CORS 允许 Obsidian 的 `http://localhost` 源。
+
+## 限制
+
+- 需要保持本应用运行（前台通知）；重启手机后需重新打开一次。
+- 手机必须有可用的离线语音引擎（系统语音模式）；Azure 模式需要能访问 `*.tts.speech.microsoft.com`。
+- 通知栏依赖 Android 13+ 的通知权限。
+- 自签名 APK，后续升级必须用同一签名（发布时会保留签名密钥）。
+
+## 构建
+
+需要 JDK 17 与 Android SDK（platform 36 / build-tools 36）。不使用 Gradle：
+
+```
+powershell -ExecutionPolicy Bypass -File build.ps1
+```
+
+产物在 `dist/`。签名密钥 `bridge.keystore` 不随仓库提供。

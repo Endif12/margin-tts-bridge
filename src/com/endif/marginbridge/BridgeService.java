@@ -1,0 +1,687 @@
+package com.endif.marginbridge;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Native playback host: a foreground media service that owns the audio queue,
+ * so lock screen, headset buttons and the notification keep working while the
+ * Obsidian WebView is suspended. The plugin feeds sentences over /play and
+ * polls /state for the highlight position.
+ */
+public class BridgeService extends Service implements HttpBridge.Routes {
+    static final int PORT = 8790;
+    static final String ACTION_START = "com.endif.marginbridge.START";
+    static final String ACTION_PAUSE = "com.endif.marginbridge.PAUSE";
+    static final String ACTION_RESUME = "com.endif.marginbridge.RESUME";
+    static final String ACTION_STOP = "com.endif.marginbridge.STOP";
+    static final String ACTION_NEXT = "com.endif.marginbridge.NEXT";
+    static final String ACTION_PREV = "com.endif.marginbridge.PREV";
+
+    private static final String CHANNEL = "bridge";
+    private static final String PREFS = "bridge";
+
+    private final Object lock = new Object();
+    private final List<String> sentences = new ArrayList<>();
+    private final Map<Integer, File> prepared = new HashMap<>();
+    private final Set<Integer> pending = new HashSet<>();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService synth = Executors.newFixedThreadPool(2);
+
+    private String mode = "azure";
+    private String azKey = "";
+    private String azRegion = "eastasia";
+    private String azVoice = "zh-CN-XiaoxiaoNeural";
+    private float rate = 1f;
+    private int index = 0;
+    private int gen = 0;
+    private int errors = 0;
+    private int chars = 0;
+    private boolean playing = false;
+    private boolean paused = false;
+    private boolean done = false;
+    private String error = "";
+
+    private MediaPlayer player;
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
+    private MediaSession session;
+    private HttpBridge bridge;
+    private PowerManager.WakeLock wakeLock;
+    private AudioManager audio;
+
+    static String token(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String t = sp.getString("token", null);
+        if (t == null || t.length() != 32) {
+            byte[] b = new byte[16];
+            new SecureRandom().nextBytes(b);
+            StringBuilder sb = new StringBuilder();
+            for (byte x : b) sb.append(String.format("%02x", x));
+            t = sb.toString();
+            sp.edit().putString("token", t).apply();
+        }
+        return t;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        if (pm != null) wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "marginbridge:playback");
+        createChannel();
+        initSession();
+        bridge = new HttpBridge(PORT, token(this), this);
+        bridge.start();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        startForegroundSafe();
+        String action = intent == null ? ACTION_START : intent.getAction();
+        if (ACTION_PAUSE.equals(action)) pause();
+        else if (ACTION_RESUME.equals(action)) resume();
+        else if (ACTION_STOP.equals(action)) stopPlayback();
+        else if (ACTION_NEXT.equals(action)) skip(1);
+        else if (ACTION_PREV.equals(action)) skip(-1);
+        updateNotification();
+        return START_STICKY;
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public void onDestroy() {
+        stopPlayback();
+        if (bridge != null) bridge.stop();
+        if (tts != null) {
+            try {
+                tts.stop();
+                tts.shutdown();
+            } catch (Exception ignored) {
+            }
+        }
+        if (session != null) {
+            session.setActive(false);
+            session.release();
+        }
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        super.onDestroy();
+    }
+
+    // ---------- HTTP routes ----------
+
+    @Override
+    public String healthJson() {
+        synchronized (lock) {
+            return "{\"ok\":true,\"app\":\"margin-tts-bridge\",\"version\":1,\"port\":" + PORT
+                    + ",\"playback\":true,\"playing\":" + playing + ",\"paused\":" + paused
+                    + ",\"ttsReady\":true,\"mode\":\"" + mode + "\"}";
+        }
+    }
+
+    @Override
+    public String stateJson() {
+        synchronized (lock) {
+            return "{\"ok\":true,\"playing\":" + playing + ",\"paused\":" + paused
+                    + ",\"index\":" + index + ",\"total\":" + sentences.size()
+                    + ",\"done\":" + done + ",\"chars\":" + chars
+                    + ",\"error\":" + HttpBridge.json(error) + "}";
+        }
+    }
+
+    @Override
+    public String play(String body) throws Exception {
+        JSONObject o = new JSONObject(body == null || body.isEmpty() ? "{}" : body);
+        JSONArray arr = o.optJSONArray("sentences");
+        if (arr == null || arr.length() == 0) throw new Exception("没有可朗读的句子");
+        List<String> list = new ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) list.add(arr.getString(i));
+        JSONObject az = o.optJSONObject("azure");
+        final String m = o.optString("mode", "azure");
+        final String key = az == null ? "" : az.optString("key", "");
+        final String region = az == null ? "eastasia" : az.optString("region", "eastasia");
+        final String voice = az == null ? "zh-CN-XiaoxiaoNeural" : az.optString("voice", "zh-CN-XiaoxiaoNeural");
+        final float r = (float) o.optDouble("rate", 1.0);
+        final int start = o.optInt("start", 0);
+        main.post(() -> doPlay(list, m, key, region, voice, r, start));
+        return "{\"ok\":true,\"total\":" + list.size() + "}";
+    }
+
+    private void doPlay(List<String> list, String m, String key, String region, String voice, float r, int start) {
+        synchronized (lock) {
+            stopInternal();
+            mode = m;
+            azKey = key;
+            azRegion = region;
+            azVoice = voice;
+            rate = (r < 0.1f || r > 5f) ? 1f : r;
+            sentences.clear();
+            sentences.addAll(list);
+            prepared.clear();
+            pending.clear();
+            clearCacheFiles();
+            index = Math.max(0, Math.min(start, sentences.size() - 1));
+            playing = true;
+            paused = false;
+            done = false;
+            error = "";
+            errors = 0;
+            chars = 0;
+            gen++;
+        }
+        if ("system".equals(mode)) {
+            ensureTts();
+            if (tts != null) {
+                try {
+                    tts.setSpeechRate(rate);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        maybePlay();
+        updateNotification();
+    }
+
+    @Override
+    public String control(String body) throws Exception {
+        JSONObject o = new JSONObject(body == null || body.isEmpty() ? "{}" : body);
+        String action = o.optString("action", "");
+        if ("pause".equals(action)) main.post(this::pause);
+        else if ("resume".equals(action)) main.post(this::resume);
+        else if ("stop".equals(action)) main.post(this::stopPlayback);
+        else if ("next".equals(action)) main.post(() -> skip(1));
+        else if ("prev".equals(action)) main.post(() -> skip(-1));
+        else throw new Exception("未知操作：" + action);
+        return "{\"ok\":true}";
+    }
+
+    // ---------- playback ----------
+
+    private void maybePlay() {
+        synchronized (lock) {
+            if (!playing || done) {
+                updateSessionState();
+                return;
+            }
+            if (paused) {
+                updateSessionState();
+                return;
+            }
+            if (index >= sentences.size()) {
+                finish();
+                return;
+            }
+            if ("system".equals(mode)) {
+                if (ttsReady) speakSystem();
+                return;
+            }
+            if (player != null) return;
+            File f = prepared.get(index);
+            if (f == null) {
+                requestSynth(index);
+                prefetchAhead();
+                updateSessionState();
+                return;
+            }
+            try {
+                final MediaPlayer mp = new MediaPlayer();
+                mp.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build());
+                mp.setDataSource(f.getAbsolutePath());
+                mp.prepare();
+                try {
+                    mp.setPlaybackParams(mp.getPlaybackParams().setSpeed(rate).setPitch(1f));
+                } catch (Exception ignored) {
+                }
+                mp.setOnCompletionListener(x -> {
+                    synchronized (lock) {
+                        if (player == x) {
+                            player = null;
+                            index++;
+                        }
+                    }
+                    prefetchAhead();
+                    maybePlay();
+                });
+                mp.setOnErrorListener((x, what, extra) -> {
+                    synchronized (lock) {
+                        if (player == x) player = null;
+                        errors++;
+                        error = "播放失败（" + what + "）";
+                        if (index < sentences.size()) index++;
+                    }
+                    if (errors >= 3) finish();
+                    else maybePlay();
+                    return true;
+                });
+                player = mp;
+                mp.start();
+                errors = 0;
+                prefetchAhead();
+                updateSessionState();
+                updateNotification();
+            } catch (Exception e) {
+                error = "播放失败：" + String.valueOf(e.getMessage());
+                errors++;
+                index++;
+                if (errors >= 3) finish();
+                else maybePlay();
+            }
+        }
+    }
+
+    private void requestSynth(final int i) {
+        synchronized (lock) {
+            if (i < 0 || i >= sentences.size() || prepared.containsKey(i) || pending.contains(i)) return;
+            pending.add(i);
+        }
+        final String text;
+        synchronized (lock) {
+            text = sentences.get(i);
+        }
+        synth.submit(() -> {
+            try {
+                byte[] bytes = AzureTts.synthesize(text, azKey, azRegion, azVoice);
+                File f = new File(getCacheDir(), "bridge_" + i + ".mp3");
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    out.write(bytes);
+                }
+                synchronized (lock) {
+                    prepared.put(i, f);
+                    pending.remove(i);
+                    chars += text.length();
+                }
+                main.post(this::maybePlay);
+            } catch (Exception e) {
+                synchronized (lock) {
+                    pending.remove(i);
+                    error = String.valueOf(e.getMessage());
+                    errors++;
+                }
+                final boolean fatal = error != null && (error.contains("HTTP 401") || error.contains("HTTP 403")
+                        || error.contains("没有 Azure Key"));
+                main.post(() -> {
+                    synchronized (lock) {
+                        if (fatal || errors >= 3) {
+                            finish();
+                            return;
+                        }
+                        if (index == i && index < sentences.size()) index++;
+                    }
+                    maybePlay();
+                });
+            }
+        });
+    }
+
+    private void prefetchAhead() {
+        int base;
+        synchronized (lock) {
+            base = index;
+        }
+        requestSynth(base);
+        requestSynth(base + 1);
+        requestSynth(base + 2);
+    }
+
+    private void speakSystem() {
+        synchronized (lock) {
+            if (!playing || paused || done || index >= sentences.size() || tts == null) return;
+            final int i = index;
+            final int myGen = gen;
+            setSystemListener(myGen);
+            tts.speak(sentences.get(i), TextToSpeech.QUEUE_FLUSH, null, "b" + i);
+            updateSessionState();
+        }
+    }
+
+    private void setSystemListener(final int myGen) {
+        if (tts == null) return;
+        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override
+            public void onStart(String id) {
+            }
+
+            @Override
+            public void onDone(String id) {
+                main.post(() -> {
+                    synchronized (lock) {
+                        if (myGen != gen || paused || !playing || done) return;
+                        if (index < sentences.size()) index++;
+                        if (index >= sentences.size()) {
+                            finish();
+                            return;
+                        }
+                    }
+                    maybePlay();
+                });
+            }
+
+            @Override
+            public void onError(String id) {
+                main.post(() -> {
+                    synchronized (lock) {
+                        if (myGen != gen) return;
+                        error = "系统语音合成失败";
+                        errors++;
+                        if (index < sentences.size()) index++;
+                        if (errors >= 3) {
+                            finish();
+                            return;
+                        }
+                    }
+                    maybePlay();
+                });
+            }
+        });
+    }
+
+    private void ensureTts() {
+        synchronized (lock) {
+            if (tts != null) return;
+        }
+        tts = new TextToSpeech(this, status -> {
+            boolean ok = status == TextToSpeech.SUCCESS;
+            synchronized (lock) {
+                ttsReady = ok;
+                if (ok) {
+                    try {
+                        tts.setLanguage(java.util.Locale.SIMPLIFIED_CHINESE);
+                        tts.setSpeechRate(rate);
+                    } catch (Exception ignored) {
+                    }
+                } else {
+                    error = "系统语音引擎初始化失败";
+                }
+            }
+            if (ok) main.post(this::maybePlay);
+        });
+    }
+
+    // ---------- transport ----------
+
+    void pause() {
+        synchronized (lock) {
+            if (!playing || paused) return;
+            paused = true;
+            if (player != null) {
+                try {
+                    player.pause();
+                } catch (Exception ignored) {
+                }
+            }
+            if (tts != null) {
+                try {
+                    tts.stop();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        updateSessionState();
+        updateNotification();
+    }
+
+    void resume() {
+        synchronized (lock) {
+            if (!playing || !paused) return;
+            paused = false;
+            if (player != null) {
+                try {
+                    player.start();
+                    updateSessionState();
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        main.post(this::maybePlay);
+        updateSessionState();
+    }
+
+    void stopPlayback() {
+        synchronized (lock) {
+            playing = false;
+            paused = false;
+            done = false;
+            gen++;
+            stopInternal();
+            index = 0;
+            sentences.clear();
+            prepared.clear();
+            pending.clear();
+            clearCacheFiles();
+        }
+        updateSessionState();
+        updateNotification();
+    }
+
+    void skip(int delta) {
+        synchronized (lock) {
+            if (sentences.isEmpty()) return;
+            gen++;
+            stopInternal();
+            index = Math.max(0, Math.min(sentences.size() - 1, index + delta));
+            if (paused) {
+                updateSessionState();
+                return;
+            }
+        }
+        main.post(this::maybePlay);
+        updateSessionState();
+    }
+
+    private void finish() {
+        synchronized (lock) {
+            playing = false;
+            paused = false;
+            done = true;
+            gen++;
+            stopInternal();
+        }
+        updateSessionState();
+        updateNotification();
+    }
+
+    private void stopInternal() {
+        if (player != null) {
+            try {
+                player.reset();
+                player.release();
+            } catch (Exception ignored) {
+            }
+            player = null;
+        }
+        if (tts != null) {
+            try {
+                tts.stop();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void clearCacheFiles() {
+        File[] fs = getCacheDir().listFiles();
+        if (fs == null) return;
+        for (File f : fs) {
+            if (f.getName().startsWith("bridge_")) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        }
+    }
+
+    // ---------- media session & notification ----------
+
+    private void initSession() {
+        session = new MediaSession(this, "MarginTtsBridge");
+        session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
+                | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
+        session.setCallback(new MediaSession.Callback() {
+            @Override
+            public void onPlay() {
+                resume();
+            }
+
+            @Override
+            public void onPause() {
+                pause();
+            }
+
+            @Override
+            public void onStop() {
+                stopPlayback();
+            }
+
+            @Override
+            public void onSkipToNext() {
+                skip(1);
+            }
+
+            @Override
+            public void onSkipToPrevious() {
+                skip(-1);
+            }
+        });
+        android.media.MediaMetadata.Builder md = new android.media.MediaMetadata.Builder()
+                .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, "Margin Reader 朗读")
+                .putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, "朗读桥");
+        session.setMetadata(md.build());
+        session.setActive(true);
+    }
+
+    private void updateSessionState() {
+        if (session == null) return;
+        int state;
+        synchronized (lock) {
+            if (paused) state = PlaybackState.STATE_PAUSED;
+            else if (playing) state = PlaybackState.STATE_PLAYING;
+            else state = PlaybackState.STATE_NONE;
+        }
+        PlaybackState.Builder b = new PlaybackState.Builder()
+                .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
+                        | PlaybackState.ACTION_STOP | PlaybackState.ACTION_SKIP_TO_NEXT
+                        | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_PLAY_PAUSE)
+                .setState(state, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f);
+        session.setPlaybackState(b.build());
+        if (state == PlaybackState.STATE_PLAYING) {
+            if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire(6 * 60 * 60 * 1000L);
+            try {
+                audio.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+            } catch (Exception ignored) {
+            }
+        } else {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+            try {
+                audio.abandonAudioFocus(null);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void createChannel() {
+        if (Build.VERSION.SDK_INT < 26) return;
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        NotificationChannel ch = new NotificationChannel(CHANNEL, "朗读桥", NotificationManager.IMPORTANCE_LOW);
+        ch.setDescription("原生朗读服务");
+        ch.setShowBadge(false);
+        nm.createNotificationChannel(ch);
+    }
+
+    private void startForegroundSafe() {
+        Notification n = buildNotification();
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(1, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        } else {
+            startForeground(1, n);
+        }
+    }
+
+    private void updateNotification() {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.notify(1, buildNotification());
+    }
+
+    private Notification buildNotification() {
+        boolean isPlaying;
+        boolean isPaused;
+        synchronized (lock) {
+            isPlaying = playing;
+            isPaused = paused;
+        }
+        PendingIntent open = PendingIntent.getActivity(this, 10,
+                new Intent(this, MainActivity.class), pendingFlags());
+        Notification.Builder b = new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentTitle("朗读桥")
+                .setContentText(isPlaying ? (isPaused ? "已暂停" : "正在朗读") : "待命")
+                .setContentIntent(open)
+                .setOnlyAlertOnce(true)
+                .setOngoing(isPlaying && !isPaused)
+                .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_previous,
+                        "上一句", action(ACTION_PREV, 11)).build())
+                .addAction(new Notification.Action.Builder(
+                        isPaused ? android.R.drawable.ic_media_play : android.R.drawable.ic_media_pause,
+                        isPaused ? "继续" : "暂停",
+                        action(isPaused ? ACTION_RESUME : ACTION_PAUSE, 12)).build())
+                .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_next,
+                        "下一句", action(ACTION_NEXT, 13)).build())
+                .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,
+                        "停止", action(ACTION_STOP, 14)).build());
+        if (session != null) {
+            b.setStyle(new Notification.MediaStyle()
+                    .setMediaSession(session.getSessionToken())
+                    .setShowActionsInCompactView(0, 1, 2));
+        }
+        return b.build();
+    }
+
+    private PendingIntent action(String a, int code) {
+        Intent i = new Intent(this, BridgeService.class).setAction(a);
+        return PendingIntent.getService(this, code, i, pendingFlags());
+    }
+
+    private static int pendingFlags() {
+        return Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                : PendingIntent.FLAG_UPDATE_CURRENT;
+    }
+}
