@@ -296,6 +296,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     synchronized (lock) {
                         if (player == x) {
                             player = null;
+                            File done = prepared.remove(index);
+                            if (done != null) done.delete();
                             index++;
                         }
                     }
@@ -523,6 +525,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             gen++;
             stopInternal();
             index = Math.max(0, Math.min(sentences.size() - 1, index + delta));
+            prunePrepared(index - 1);
             if (paused) {
                 updateSessionState();
                 return;
@@ -530,6 +533,17 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
         main.post(this::maybePlay);
         updateSessionState();
+    }
+
+    private void prunePrepared(int below) {
+        List<Integer> gone = new ArrayList<>();
+        for (Integer k : prepared.keySet()) {
+            if (k < below) gone.add(k);
+        }
+        for (Integer k : gone) {
+            File f = prepared.remove(k);
+            if (f != null) f.delete();
+        }
     }
 
     private void finish() {
