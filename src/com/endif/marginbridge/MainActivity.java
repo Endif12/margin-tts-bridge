@@ -6,10 +6,15 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -17,98 +22,147 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-/** Minimal launcher: show the pairing token and start/stop the loopback bridge. */
+/** Minimal launcher: pairing token plus start/stop for the loopback bridge. */
 public class MainActivity extends Activity {
+    private static final int BG = Color.rgb(30, 30, 30);
+    private static final int CARD = Color.rgb(38, 38, 38);
+    private static final int CARD_DEEP = Color.rgb(27, 27, 27);
+    private static final int BORDER = Color.rgb(54, 54, 54);
+    private static final int TEXT = Color.rgb(218, 218, 218);
+    private static final int MUTED = Color.rgb(154, 154, 154);
+    private static final int ACCENT = Color.rgb(139, 92, 246);
+    private static final int GREEN = Color.rgb(74, 222, 128);
+    private static final int RED = Color.rgb(248, 113, 113);
+
+    private float density;
     private TextView statusView;
+    private View dotView;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        float d = getResources().getDisplayMetrics().density;
-        int pad = (int) (18 * d);
+        density = getResources().getDisplayMetrics().density;
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(BG);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(pad, pad, pad, pad);
+        root.setPadding(dp(20), dp(20), dp(20), dp(24));
         scroll.addView(root);
 
-        TextView title = new TextView(this);
-        title.setText("朗读桥");
-        title.setTextSize(24);
-        title.setTextColor(Color.parseColor("#2b2620"));
+        TextView title = text("朗读桥", 26, TEXT, true);
         root.addView(title);
+        TextView subtitle = text("Margin Reader 的锁屏朗读服务", 13, MUTED, false);
+        subtitle.setPadding(0, dp(4), 0, dp(18));
+        root.addView(subtitle);
 
-        TextView desc = new TextView(this);
-        desc.setText("把 Azure 云端语音或手机自带的离线语音借给 Obsidian 的 Margin Reader。\n\n" +
-                "· 声音在本应用里原生播放：锁屏、通知栏、耳机线控都能用。\n" +
-                "· 只监听 127.0.0.1，音频不出手机；Azure Key 只在本次朗读的内存里。\n\n" +
-                "用法：1) 点「开启桥」；2) 复制下面的 token；3) 在 Obsidian 插件设置 → 听书 → 引擎选「伴随 App」，粘贴 token。\n" +
-                "本应用需要保持运行（会有一条常驻通知），重启手机后重新打开一次。");
-        desc.setTextSize(15);
-        desc.setPadding(0, pad / 2, 0, pad);
-        root.addView(desc);
+        LinearLayout statusCard = card(root);
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        dotView = new View(this);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(10), dp(10));
+        dotLp.rightMargin = dp(10);
+        dotView.setLayoutParams(dotLp);
+        statusRow.addView(dotView);
+        statusView = text("", 15, TEXT, true);
+        statusRow.addView(statusView);
+        statusCard.addView(statusRow);
+        TextView addr = text("只监听 127.0.0.1:" + BridgeService.PORT + "，外部网络不可达", 12, MUTED, false);
+        addr.setPadding(0, dp(8), 0, 0);
+        statusCard.addView(addr);
 
-        TextView tokenLabel = new TextView(this);
-        tokenLabel.setText("配对 token");
-        tokenLabel.setTextSize(14);
-        tokenLabel.setPadding(0, pad, 0, 4);
-        root.addView(tokenLabel);
+        LinearLayout tokenCard = card(root);
+        tokenCard.addView(text("配对 token", 14, TEXT, true));
+        TextView tokenView = text(BridgeService.token(this), 15, TEXT, false);
+        tokenView.setTypeface(Typeface.MONOSPACE);
+        tokenView.setTextIsSelectable(true);
+        tokenView.setBackground(round(CARD_DEEP, 10));
+        tokenView.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams tokenLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tokenLp.topMargin = dp(10);
+        tokenView.setLayoutParams(tokenLp);
+        tokenCard.addView(tokenView);
 
         final String token = BridgeService.token(this);
-        final TextView tokenView = new TextView(this);
-        tokenView.setText(token);
-        tokenView.setTextSize(16);
-        tokenView.setTextIsSelectable(true);
-        tokenView.setPadding(0, 0, 0, pad / 2);
-        root.addView(tokenView);
-
-        Button copy = new Button(this);
-        copy.setText("复制 token");
+        Button copy = secondaryButton("复制 token");
+        LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        copyLp.topMargin = dp(12);
         copy.setOnClickListener(v -> {
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             cm.setPrimaryClip(ClipData.newPlainText("token", token));
             Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
         });
-        root.addView(copy);
+        tokenCard.addView(copy, copyLp);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, pad / 2, 0, pad / 2);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = dp(4);
+        rowLp.bottomMargin = dp(14);
+        row.setLayoutParams(rowLp);
 
-        Button start = new Button(this);
-        start.setText("开启桥");
+        Button start = primaryButton("开启桥");
         start.setOnClickListener(v -> {
             Intent i = new Intent(this, BridgeService.class);
             i.setAction(BridgeService.ACTION_START);
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
             else startService(i);
-            statusView.setText("桥已开启：127.0.0.1:" + BridgeService.PORT);
+            setStatus("桥已开启", GREEN);
         });
 
-        Button stop = new Button(this);
-        stop.setText("关闭桥");
+        Button stop = secondaryButton("关闭桥");
         stop.setOnClickListener(v -> {
             stopService(new Intent(this, BridgeService.class));
-            statusView.setText("桥已关闭");
+            setStatus("桥已关闭", RED);
         });
 
-        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        half.rightMargin = dp(6);
+        LinearLayout.LayoutParams halfRight = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        halfRight.leftMargin = dp(6);
         row.addView(start, half);
-        row.addView(stop, half);
+        row.addView(stop, halfRight);
         root.addView(row);
 
-        statusView = new TextView(this);
-        statusView.setTextSize(14);
-        statusView.setPadding(0, pad / 2, 0, 0);
-        statusView.setText("桥未开启");
-        root.addView(statusView);
+        LinearLayout help = card(root);
+        help.addView(text("使用方法", 14, TEXT, true));
+        TextView steps = text(
+                "1. 打开本页会自动开启桥，也可以用上面的按钮手动开关。\n" +
+                "2. 复制配对 token。\n" +
+                "3. 在 Obsidian → 设置 → Margin Reader → 听书，把 token 粘到「App 配对 token」。\n" +
+                "4. 点一次「测试」，提示已连接后回到书里点喇叭开始朗读。",
+                14, TEXT, false);
+        steps.setLineSpacing(dp(3), 1f);
+        steps.setPadding(0, dp(10), 0, 0);
+        help.addView(steps);
 
-        TextView note = new TextView(this);
-        note.setText("\n提示：Android 13 及以上首次开启时会询问通知权限，必须允许才能在前台运行。");
-        note.setTextSize(13);
-        note.setPadding(0, pad, 0, 0);
+        TextView voices = text(
+                "播放语音可选 Azure 云端或手机自带的系统语音。Azure Key 只在本次朗读的内存中传给 App，不写盘。",
+                12, MUTED, false);
+        voices.setLineSpacing(dp(2), 1f);
+        voices.setPadding(0, dp(10), 0, 0);
+        help.addView(voices);
+
+        TextView note = text(
+                "提示：Android 13 及以上首次开启会询问通知权限，必须允许才能保持前台运行。重启手机后需要重新打开一次本应用。",
+                12, MUTED, false);
+        note.setLineSpacing(dp(2), 1f);
+        note.setPadding(dp(4), dp(14), dp(4), 0);
         root.addView(note);
+
+        TextView footer = text("v1.6 · 同一签名覆盖安装即可升级", 11, Color.rgb(120, 120, 120), false);
+        footer.setGravity(Gravity.CENTER);
+        footer.setPadding(0, dp(24), 0, 0);
+        root.addView(footer);
 
         setContentView(scroll);
 
@@ -117,11 +171,83 @@ public class MainActivity extends Activity {
         boot.setAction(BridgeService.ACTION_START);
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(boot);
         else startService(boot);
-        statusView.setText("桥已开启：127.0.0.1:" + BridgeService.PORT);
+        setStatus("桥已开启", GREEN);
 
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
+    }
+
+    private void setStatus(String label, int color) {
+        statusView.setText(label + " · 127.0.0.1:" + BridgeService.PORT);
+        statusView.setTextColor(TEXT);
+        dotView.setBackground(round(color, 5));
+    }
+
+    private TextView text(String value, int size, int color, boolean bold) {
+        TextView v = new TextView(this);
+        v.setText(value);
+        v.setTextSize(size);
+        v.setTextColor(color);
+        if (bold) v.setTypeface(Typeface.DEFAULT_BOLD);
+        return v;
+    }
+
+    private LinearLayout card(LinearLayout parent) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(round(CARD, 16, BORDER));
+        box.setPadding(dp(16), dp(16), dp(16), dp(16));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(14);
+        parent.addView(box, lp);
+        return box;
+    }
+
+    private Button primaryButton(String label) {
+        Button b = baseButton(label, Color.WHITE);
+        b.setBackground(ripple(round(ACCENT, 12)));
+        return b;
+    }
+
+    private Button secondaryButton(String label) {
+        Button b = baseButton(label, TEXT);
+        b.setBackground(ripple(round(Color.rgb(51, 51, 51), 12)));
+        return b;
+    }
+
+    private Button baseButton(String label, int color) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextSize(15);
+        b.setAllCaps(false);
+        b.setTextColor(color);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setMinHeight(dp(46));
+        b.setPadding(dp(16), dp(10), dp(16), dp(10));
+        b.setStateListAnimator(null);
+        return b;
+    }
+
+    private GradientDrawable round(int color, int radiusDp) {
+        return round(color, radiusDp, 0);
+    }
+
+    private GradientDrawable round(int color, int radiusDp, int strokeColor) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radiusDp));
+        if (strokeColor != 0) g.setStroke(dp(1), strokeColor);
+        return g;
+    }
+
+    private RippleDrawable ripple(GradientDrawable content) {
+        return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), content, null);
+    }
+
+    private int dp(int value) {
+        return Math.round(value * density);
     }
 }

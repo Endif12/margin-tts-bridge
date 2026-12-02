@@ -10,18 +10,17 @@
 
 ## 安装
 
-从本仓库的 [Releases](https://github.com/Endif12/margin-tts-bridge/releases) 下载 `margin-tts-bridge-1.5.apk`，在手机上允许「安装未知来源应用」后安装。没有上架应用商店。
+从本仓库的 [Releases](https://github.com/Endif12/margin-tts-bridge/releases) 下载 `margin-tts-bridge-1.6.apk`，在手机上允许「安装未知来源应用」后安装。没有上架应用商店。
 
 ## 使用
 
-1. 打开「朗读桥」，点 **开启桥**（会有一条常驻通知，保持运行）。
+1. 打开「朗读桥」即自动开启桥（也可以点 **开启桥** 手动开启），保持运行。
 2. 复制首页显示的 **配对 token**。
 3. Obsidian → 设置 → Margin Reader → 听书：
-   - 引擎选 **伴随 App（锁屏/耳机，Azure 或系统语音）**
+   - 把 token 粘到 **App 配对 token**
    - 地址保持 `http://127.0.0.1:8790`
-   - 粘贴 token
+   - 播放语音可选 **Azure 云端** 或 **手机系统语音**
    - 点 **测试**，应提示「已连接」
-   - **App 播放语音**：Azure 云端 / 手机系统语音
 4. 回书里点喇叭开始朗读。锁屏、耳机、通知栏都由系统接管；回到前台时插件会自动对齐高亮。
 
 ## 接口
