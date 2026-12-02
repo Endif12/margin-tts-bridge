@@ -720,8 +720,11 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             isPaused = paused;
             title = bookTitle.isEmpty() ? "朗读桥" : bookTitle;
             String ch = currentChapter();
+            // Short enough for the media card's single-line subtitle: the
+            // ROM truncates "正在朗读" to "正在…". Chapters still win when
+            // the book provides them.
             text = !ch.isEmpty() ? ch
-                    : (isPaused ? "已暂停" : (isPlaying ? "正在朗读" : "待命"));
+                    : (isPaused ? "已暂停" : (isPlaying ? "朗读" : "待命"));
         }
         PendingIntent open = PendingIntent.getActivity(this, 10,
                 new Intent(this, MainActivity.class), pendingFlags());
