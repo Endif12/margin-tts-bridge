@@ -724,7 +724,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             // ROM truncates "正在朗读" to "正在…". Chapters still win when
             // the book provides them.
             text = !ch.isEmpty() ? ch
-                    : (isPaused ? "已暂停" : (isPlaying ? "朗读" : "待命"));
+                    : (isPaused ? "已暂停" : (isPlaying ? "播放中" : "待命"));
         }
         PendingIntent open = PendingIntent.getActivity(this, 10,
                 new Intent(this, MainActivity.class), pendingFlags());
