@@ -20,7 +20,7 @@ import java.util.concurrent.Executors;
  * http://localhost origin (requestUrl bypasses it anyway).
  */
 final class HttpBridge {
-    private static final int MAX_BODY = 512 * 1024;
+    private static final int MAX_BODY = 8 * 1024 * 1024;
     private static final int MAX_HEAD = 16 * 1024;
 
     interface Routes {
@@ -127,9 +127,13 @@ final class HttpBridge {
             if (len != null) {
                 int n;
                 try {
-                    n = Math.min(MAX_BODY, Integer.parseInt(len));
+                    n = Integer.parseInt(len);
                 } catch (NumberFormatException e) {
                     n = 0;
+                }
+                if (n > MAX_BODY) {
+                    write(out, 413, "application/json", utf8("{\"error\":\"请求体过大\"}"));
+                    return;
                 }
                 body = new String(readN(in, n), StandardCharsets.UTF_8);
             }
@@ -208,6 +212,7 @@ final class HttpBridge {
             case 400: return "Bad Request";
             case 401: return "Unauthorized";
             case 404: return "Not Found";
+            case 413: return "Payload Too Large";
             default: return "OK";
         }
     }
