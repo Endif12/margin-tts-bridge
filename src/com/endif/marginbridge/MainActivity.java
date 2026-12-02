@@ -112,6 +112,13 @@ public class MainActivity extends Activity {
 
         setContentView(scroll);
 
+        // Opening the app starts the bridge too: no extra tap needed.
+        Intent boot = new Intent(this, BridgeService.class);
+        boot.setAction(BridgeService.ACTION_START);
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(boot);
+        else startService(boot);
+        statusView.setText("桥已开启：127.0.0.1:" + BridgeService.PORT);
+
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
