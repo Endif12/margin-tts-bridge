@@ -92,6 +92,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private final Runnable countdownTick = () -> {
         long at = stopAt;
         if (at <= 0) return;
+        updateMetadata();
         updateNotification();
         long left = at - System.currentTimeMillis();
         if (left <= 0) return;
@@ -272,6 +273,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
         startCountdownTick();
         maybePlay();
+        updateMetadata();
         updateNotification();
     }
 
@@ -290,6 +292,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 stopAt = at;
                 scheduleSleep();
                 startCountdownTick();
+                updateMetadata();
                 updateNotification();
             });
         }
@@ -324,6 +327,15 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         if (left <= 0) return base;
         long mins = (left + 59999) / 60000;
         return base + " · " + mins + "分";
+    }
+
+    private String timerRemain() {
+        long at = stopAt;
+        if (at <= 0) return "";
+        long left = at - System.currentTimeMillis();
+        if (left <= 0) return "";
+        long mins = (left + 59999) / 60000;
+        return mins + "分";
     }
 
     // ---------- playback ----------
@@ -748,18 +760,24 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         String ch;
         String title;
         String album;
+        boolean isPaused;
+        boolean isPlaying;
         synchronized (lock) {
             ch = currentChapter();
             album = bookTitle;
+            isPaused = paused;
+            isPlaying = playing;
         }
-        title = ch.isEmpty() ? (album.isEmpty() ? "Margin Reader 朗读" : album) : ch;
+        String remain = timerRemain();
+        title = remain.isEmpty()
+                ? (ch.isEmpty() ? (album.isEmpty() ? "Margin Reader 朗读" : album) : ch)
+                : ((isPaused ? "已暂停" : (isPlaying ? "播放中" : "待命")) + " · " + remain);
         try {
             android.media.MediaMetadata.Builder md = new android.media.MediaMetadata.Builder()
                     .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, title);
-            // Never repeat the app name (it already sits above the card) or
-            // echo the title itself: the second line only appears for a
-            // chapter, where it carries the book name.
-            if (!ch.isEmpty() && !album.isEmpty()) {
+            // Second line carries the book (chapters do this normally; with a
+            // running timer it keeps the book under the state/countdown).
+            if (!album.isEmpty() && (!ch.isEmpty() || !remain.isEmpty())) {
                 md.putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, album);
                 md.putString(android.media.MediaMetadata.METADATA_KEY_ALBUM, album);
             }
@@ -806,7 +824,15 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             text = !ch.isEmpty() ? ch
                     : (isPaused ? "已暂停" : (isPlaying ? "播放中" : "待命"));
         }
-        text = withCountdown(text);
+        String remain = timerRemain();
+        if (!remain.isEmpty()) {
+            // The media card's subtitle is clipped to a few characters on
+            // some ROMs; the title line is not. Keep the play state and the
+            // countdown together there, and use the subtitle for the book.
+            String state = isPaused ? "已暂停" : (isPlaying ? "播放中" : "待命");
+            title = state + " · " + remain;
+            text = bookTitle.isEmpty() ? "朗读桥" : bookTitle;
+        }
         PendingIntent open = PendingIntent.getActivity(this, 10,
                 new Intent(this, MainActivity.class), pendingFlags());
         Notification.Builder b = new Notification.Builder(this, CHANNEL)
