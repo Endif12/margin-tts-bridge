@@ -77,6 +77,16 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private boolean paused = false;
     private boolean done = false;
     private String error = "";
+    // Epoch ms from the plugin's bedtime timer; 0 disables it.
+    private volatile long stopAt = 0;
+    private final Runnable sleepStop = () -> {
+        boolean fire;
+        synchronized (lock) {
+            fire = stopAt > 0 && System.currentTimeMillis() >= stopAt && (playing || paused);
+            stopAt = 0;
+        }
+        if (fire) stopPlayback();
+    };
 
     private MediaPlayer player;
     private TextToSpeech tts;
@@ -198,12 +208,13 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         final String voice = az == null ? "zh-CN-XiaoxiaoNeural" : az.optString("voice", "zh-CN-XiaoxiaoNeural");
         final float r = (float) o.optDouble("rate", 1.0);
         final int start = o.optInt("start", 0);
-        main.post(() -> doPlay(list, m, title, marks, key, region, voice, r, start));
+        final long stop = o.optLong("stopAt", 0);
+        main.post(() -> doPlay(list, m, title, marks, key, region, voice, r, start, stop));
         return "{\"ok\":true,\"total\":" + list.size() + "}";
     }
 
     private void doPlay(List<String> list, String m, String title, JSONArray marks,
-                        String key, String region, String voice, float r, int start) {
+                        String key, String region, String voice, float r, int start, long stop) {
         synchronized (lock) {
             stopInternal();
             mode = m;
@@ -235,7 +246,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             errors = 0;
             chars = 0;
             gen++;
+            stopAt = stop > 0 ? stop : 0;
         }
+        scheduleSleep();
         if ("system".equals(mode)) {
             ensureTts();
             if (tts != null) {
@@ -258,8 +271,24 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         else if ("stop".equals(action)) main.post(this::stopPlayback);
         else if ("next".equals(action)) main.post(() -> skip(1));
         else if ("prev".equals(action)) main.post(() -> skip(-1));
+        else if ("sleep".equals(action)) {
+            final long at = o.optLong("at", 0);
+            main.post(() -> {
+                stopAt = at;
+                scheduleSleep();
+            });
+        }
         else throw new Exception("未知操作：" + action);
         return "{\"ok\":true}";
+    }
+
+    private void scheduleSleep() {
+        main.removeCallbacks(sleepStop);
+        long at = stopAt;
+        if (at <= 0) return;
+        long delay = at - System.currentTimeMillis();
+        if (delay < 0) delay = 0;
+        main.postDelayed(sleepStop, Math.min(delay, Integer.MAX_VALUE));
     }
 
     // ---------- playback ----------
@@ -524,7 +553,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             prepared.clear();
             pending.clear();
             clearCacheFiles();
+            stopAt = 0;
         }
+        main.removeCallbacks(sleepStop);
         updateSessionState();
         updateNotification();
     }
@@ -563,7 +594,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             done = true;
             gen++;
             stopInternal();
+            stopAt = 0;
         }
+        main.removeCallbacks(sleepStop);
         updateSessionState();
         updateNotification();
     }

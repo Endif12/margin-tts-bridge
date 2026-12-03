@@ -159,7 +159,7 @@ public class MainActivity extends Activity {
         note.setPadding(dp(4), dp(14), dp(4), 0);
         root.addView(note);
 
-        TextView footer = text("v1.10 · 同一签名覆盖安装即可升级", 11, Color.rgb(120, 120, 120), false);
+        TextView footer = text("v1.11 · 同一签名覆盖安装即可升级", 11, Color.rgb(120, 120, 120), false);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(0, dp(24), 0, 0);
         root.addView(footer);
