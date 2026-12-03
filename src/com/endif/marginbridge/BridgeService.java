@@ -87,6 +87,18 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
         if (fire) stopPlayback();
     };
+    // Refresh the notification when the whole-minute remaining count changes;
+    // SystemUI cannot count down text itself without per-second updates.
+    private final Runnable countdownTick = () -> {
+        long at = stopAt;
+        if (at <= 0) return;
+        updateNotification();
+        long left = at - System.currentTimeMillis();
+        if (left <= 0) return;
+        long delay = left % 60000;
+        if (delay < 1000) delay = 60000;
+        main.postDelayed(this.countdownTick, delay);
+    };
 
     private MediaPlayer player;
     private TextToSpeech tts;
@@ -258,6 +270,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 }
             }
         }
+        startCountdownTick();
         maybePlay();
         updateNotification();
     }
@@ -276,6 +289,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             main.post(() -> {
                 stopAt = at;
                 scheduleSleep();
+                startCountdownTick();
+                updateNotification();
             });
         }
         else throw new Exception("未知操作：" + action);
@@ -289,6 +304,26 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         long delay = at - System.currentTimeMillis();
         if (delay < 0) delay = 0;
         main.postDelayed(sleepStop, Math.min(delay, Integer.MAX_VALUE));
+    }
+
+    private void startCountdownTick() {
+        main.removeCallbacks(countdownTick);
+        long at = stopAt;
+        if (at <= 0) return;
+        long left = at - System.currentTimeMillis();
+        if (left <= 0) return;
+        long delay = left % 60000;
+        if (delay < 1000) delay = 60000;
+        main.postDelayed(countdownTick, delay);
+    }
+
+    private String withCountdown(String base) {
+        long at = stopAt;
+        if (at <= 0) return base;
+        long left = at - System.currentTimeMillis();
+        if (left <= 0) return base;
+        long mins = (left + 59999) / 60000;
+        return base + " · " + mins + "分";
     }
 
     // ---------- playback ----------
@@ -556,6 +591,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             stopAt = 0;
         }
         main.removeCallbacks(sleepStop);
+        main.removeCallbacks(countdownTick);
         updateSessionState();
         updateNotification();
     }
@@ -597,6 +633,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             stopAt = 0;
         }
         main.removeCallbacks(sleepStop);
+        main.removeCallbacks(countdownTick);
         updateSessionState();
         updateNotification();
     }
@@ -769,6 +806,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             text = !ch.isEmpty() ? ch
                     : (isPaused ? "已暂停" : (isPlaying ? "播放中" : "待命"));
         }
+        text = withCountdown(text);
         PendingIntent open = PendingIntent.getActivity(this, 10,
                 new Intent(this, MainActivity.class), pendingFlags());
         Notification.Builder b = new Notification.Builder(this, CHANNEL)
