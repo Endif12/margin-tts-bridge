@@ -168,8 +168,18 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     + ",\"done\":" + done + ",\"chars\":" + chars
                     + ",\"title\":" + HttpBridge.json(bookTitle)
                     + ",\"chapter\":" + HttpBridge.json(currentChapter())
+                    + ",\"current\":" + HttpBridge.json(currentSentence())
                     + ",\"error\":" + HttpBridge.json(error) + "}";
         }
+    }
+
+    // Text of the sentence being spoken right now: the plugin uses it to find
+    // its place again after Obsidian was backgrounded or restarted.
+    private String currentSentence() {
+        synchronized (lock) {
+            if (index >= 0 && index < sentences.size()) return sentences.get(index);
+        }
+        return "";
     }
 
     @Override
