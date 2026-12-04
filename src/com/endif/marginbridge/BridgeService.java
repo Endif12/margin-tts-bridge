@@ -14,6 +14,7 @@ import android.media.MediaPlayer;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -26,6 +27,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -77,6 +79,15 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private boolean paused = false;
     private boolean done = false;
     private String error = "";
+    private String vaultPath = "";
+    private long lastPosWrite = 0;
+    private final Runnable posTick = () -> {
+        boolean run;
+        synchronized (lock) { run = playing && !paused; }
+        if (!run) return;
+        writePosition(true);
+        main.postDelayed(this.posTick, 15000);
+    };
     // Epoch ms from the plugin's bedtime timer; 0 disables it.
     private volatile long stopAt = 0;
     private final Runnable sleepStop = () -> {
@@ -222,7 +233,11 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         final float r = (float) o.optDouble("rate", 1.0);
         final int start = o.optInt("start", 0);
         final long stop = o.optLong("stopAt", 0);
-        main.post(() -> doPlay(list, m, title, marks, key, region, voice, r, start, stop));
+        final String vault = o.optString("vaultPath", "");
+        main.post(() -> {
+            if (vault != null && !vault.isEmpty()) vaultPath = vault;
+            doPlay(list, m, title, marks, key, region, voice, r, start, stop);
+        });
         return "{\"ok\":true,\"total\":" + list.size() + "}";
     }
 
@@ -275,6 +290,59 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         maybePlay();
         updateMetadata();
         updateNotification();
+        writePosition(true);
+        main.removeCallbacks(posTick);
+        main.postDelayed(posTick, 15000);
+    }
+
+    private boolean canWriteVault() {
+        if (vaultPath == null || vaultPath.isEmpty()) return false;
+        if (Build.VERSION.SDK_INT < 30) return false;
+        return Environment.isExternalStorageManager();
+    }
+
+    // Persist the current sentence into the vault so the plugin can jump back
+    // even after both apps were killed. Written to .obsidian/ to stay out of
+    // the file list; atomic temp+rename so a half write is never read.
+    private void writePosition(boolean force) {
+        if (!canWriteVault()) return;
+        long now = System.currentTimeMillis();
+        if (!force && now - lastPosWrite < 10000) return;
+        lastPosWrite = now;
+        final String title;
+        final String current;
+        final int idx;
+        synchronized (lock) {
+            title = bookTitle;
+            idx = index;
+            current = currentSentence();
+        }
+        if (title.isEmpty() || current.isEmpty()) return;
+        final String json = "{\"title\":" + HttpBridge.json(title)
+                + ",\"index\":" + idx
+                + ",\"current\":" + HttpBridge.json(current)
+                + ",\"at\":" + now + "}";
+        final String base = vaultPath;
+        new Thread(() -> {
+            try {
+                File dir = new File(base, ".obsidian");
+                if (!dir.exists() && !dir.mkdirs()) return;
+                File tmp = new File(dir, "margin-tts-pos.tmp");
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    out.write(json.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                }
+                File dst = new File(dir, "margin-tts-pos.json");
+                if (!tmp.renameTo(dst)) {
+                    try (FileOutputStream out = new FileOutputStream(dst)) {
+                        out.write(json.getBytes(StandardCharsets.UTF_8));
+                    }
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                }
+            } catch (Exception ignored) {
+            }
+        }).start();
     }
 
     @Override
@@ -568,9 +636,11 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
         updateSessionState();
         updateNotification();
+        writePosition(true);
     }
 
     void resume() {
+        boolean started = false;
         synchronized (lock) {
             if (!playing || !paused) return;
             paused = false;
@@ -578,16 +648,22 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 try {
                     player.start();
                     updateSessionState();
-                    return;
+                    started = true;
                 } catch (Exception ignored) {
                 }
             }
         }
-        main.post(this::maybePlay);
-        updateSessionState();
+        if (!started) {
+            main.post(this::maybePlay);
+            updateSessionState();
+        }
+        main.removeCallbacks(posTick);
+        main.postDelayed(posTick, 15000);
     }
 
     void stopPlayback() {
+        writePosition(true);
+        main.removeCallbacks(posTick);
         synchronized (lock) {
             playing = false;
             paused = false;
@@ -638,6 +714,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     }
 
     private void finish() {
+        writePosition(true);
+        main.removeCallbacks(posTick);
         synchronized (lock) {
             playing = false;
             paused = false;

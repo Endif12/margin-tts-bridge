@@ -11,8 +11,11 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -37,6 +40,8 @@ public class MainActivity extends Activity {
     private float density;
     private TextView statusView;
     private View dotView;
+    private Button grantBtn;
+    private TextView saveStateView;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -74,6 +79,46 @@ public class MainActivity extends Activity {
         TextView addr = text("只监听 127.0.0.1:" + BridgeService.PORT + "，外部网络不可达", 12, MUTED, false);
         addr.setPadding(0, dp(8), 0, 0);
         statusCard.addView(addr);
+
+        LinearLayout saveCard = card(root);
+        saveCard.addView(text("位置记录（可选）", 14, TEXT, true));
+        TextView saveDesc = text(
+                "允许访问存储后，暂停或停止朗读时会把当前句子写进 Obsidian 库的 .obsidian 目录；" +
+                "即使 App 被系统杀掉，下次打开书也能跳回这个位置。",
+                12, MUTED, false);
+        saveDesc.setLineSpacing(dp(2), 1f);
+        saveDesc.setPadding(0, dp(8), 0, 0);
+        saveCard.addView(saveDesc);
+        saveStateView = text("", 12, MUTED, false);
+        saveStateView.setPadding(0, dp(8), 0, 0);
+        saveCard.addView(saveStateView);
+        grantBtn = secondaryButton("授权访问存储");
+        grantBtn.setOnClickListener(v -> {
+            if (Build.VERSION.SDK_INT < 30) {
+                Toast.makeText(this, "系统版本过低，无法使用", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (Environment.isExternalStorageManager()) {
+                Toast.makeText(this, "已授权", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try {
+                startActivity(new Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                } catch (Exception ignored) {
+                    Toast.makeText(this, "无法打开权限页面", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        LinearLayout.LayoutParams grantLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        grantLp.topMargin = dp(12);
+        saveCard.addView(grantBtn, grantLp);
+        updateSavePermission();
 
         LinearLayout tokenCard = card(root);
         tokenCard.addView(text("配对 token", 14, TEXT, true));
@@ -159,7 +204,7 @@ public class MainActivity extends Activity {
         note.setPadding(dp(4), dp(14), dp(4), 0);
         root.addView(note);
 
-        TextView footer = text("v1.14 · 同一签名覆盖安装即可升级", 11, Color.rgb(120, 120, 120), false);
+        TextView footer = text("v1.15 · 同一签名覆盖安装即可升级", 11, Color.rgb(120, 120, 120), false);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(0, dp(24), 0, 0);
         root.addView(footer);
@@ -183,6 +228,19 @@ public class MainActivity extends Activity {
         statusView.setText(label + " · 127.0.0.1:" + BridgeService.PORT);
         statusView.setTextColor(TEXT);
         dotView.setBackground(round(color, 5));
+    }
+
+    private void updateSavePermission() {
+        if (grantBtn == null || saveStateView == null) return;
+        boolean ok = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager();
+        saveStateView.setText(ok ? "存储权限：已授权" : "存储权限：未授权（不影响朗读）");
+        grantBtn.setText(ok ? "管理存储权限" : "授权访问存储");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updateSavePermission();
     }
 
     private TextView text(String value, int size, int color, boolean bold) {
