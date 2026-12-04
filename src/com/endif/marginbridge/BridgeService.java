@@ -5,8 +5,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
@@ -88,6 +90,16 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         writePosition(true);
         main.postDelayed(this.posTick, 15000);
     };
+    // Headset unplugged / Bluetooth disconnected: pause like every other
+    // media app instead of blasting the speaker.
+    private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent != null && AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                main.post(BridgeService.this::pause);
+            }
+        }
+    };
     // Epoch ms from the plugin's bedtime timer; 0 disables it.
     private volatile long stopAt = 0;
     private final Runnable sleepStop = () -> {
@@ -144,6 +156,15 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         initSession();
         bridge = new HttpBridge(PORT, token(this), this);
         bridge.start();
+        try {
+            IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(noisyReceiver, filter, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(noisyReceiver, filter);
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -166,6 +187,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
 
     @Override
     public void onDestroy() {
+        try { unregisterReceiver(noisyReceiver); } catch (Exception ignored) { }
         stopPlayback();
         if (bridge != null) bridge.stop();
         if (tts != null) {
