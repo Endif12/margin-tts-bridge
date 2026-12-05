@@ -122,8 +122,9 @@ public class MainActivity extends Activity {
 
         LinearLayout tokenCard = card(root);
         tokenCard.addView(text("配对 token", 14, TEXT, true));
-        TextView tokenView = text(BridgeService.token(this), 15, TEXT, false);
+        TextView tokenView = text(BridgeService.token(this), 12, TEXT, false);
         tokenView.setTypeface(Typeface.MONOSPACE);
+        tokenView.setSingleLine(true);
         tokenView.setTextIsSelectable(true);
         tokenView.setBackground(round(CARD_DEEP, 10));
         tokenView.setPadding(dp(12), dp(10), dp(12), dp(10));
@@ -204,7 +205,7 @@ public class MainActivity extends Activity {
         note.setPadding(dp(4), dp(14), dp(4), 0);
         root.addView(note);
 
-        TextView footer = text("v1.20", 11, Color.rgb(120, 120, 120), false);
+        TextView footer = text("v1.21", 11, Color.rgb(120, 120, 120), false);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(0, dp(24), 0, 0);
         root.addView(footer);

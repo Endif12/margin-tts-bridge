@@ -1,6 +1,7 @@
 package com.endif.marginbridge;
 
 import android.app.Notification;
+import android.app.AlarmManager;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -54,7 +55,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     static final String ACTION_STOP = "com.endif.marginbridge.STOP";
     static final String ACTION_NEXT = "com.endif.marginbridge.NEXT";
     static final String ACTION_PREV = "com.endif.marginbridge.PREV";
-    private static final long IDLE_STOP_MS = 30 * 60 * 1000L;
+    private static final long IDLE_STOP_MS = 5 * 60 * 1000L;
 
     private static final String CHANNEL = "bridge";
     private static final String PREFS = "bridge";
@@ -151,6 +152,19 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private HttpBridge bridge;
     private PowerManager.WakeLock wakeLock;
     private AudioManager audio;
+    private AlarmManager alarm;
+    private PendingIntent idleAlarm;
+    private static BridgeService current;
+
+    // The alarm fires in Doze where the Handler may be asleep; the receiver
+    // asks this before stopping so a playback that started meanwhile lives on.
+    static boolean idleNow() {
+        BridgeService s = current;
+        if (s == null) return true;
+        synchronized (s.lock) {
+            return !s.playing && !s.paused;
+        }
+    }
 
     static String token(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -169,7 +183,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     @Override
     public void onCreate() {
         super.onCreate();
+        current = this;
         audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        alarm = (AlarmManager) getSystemService(ALARM_SERVICE);
         vaultPath = getSharedPreferences(PREFS, MODE_PRIVATE).getString("vaultPath", "");
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         if (pm != null) wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "marginbridge:playback");
@@ -210,9 +226,10 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     @Override
     public void onDestroy() {
         destroyed = true;
+        if (current == this) current = null;
         try { unregisterReceiver(noisyReceiver); } catch (Exception ignored) { }
         stopPlayback();
-        main.removeCallbacks(idleStop);
+        cancelIdleStop();
         try {
             if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE);
             else stopForeground(true);
@@ -431,10 +448,25 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private void scheduleIdleStop() {
         main.removeCallbacks(idleStop);
         main.postDelayed(idleStop, IDLE_STOP_MS);
+        try {
+            if (alarm == null) alarm = (AlarmManager) getSystemService(ALARM_SERVICE);
+            if (alarm == null) return;
+            Intent i = new Intent(this, IdleReceiver.class);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+            idleAlarm = PendingIntent.getBroadcast(this, 21, i, flags);
+            long at = System.currentTimeMillis() + IDLE_STOP_MS;
+            alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, idleAlarm);
+        } catch (Exception ignored) {
+        }
     }
 
     private void cancelIdleStop() {
         main.removeCallbacks(idleStop);
+        try {
+            if (alarm != null && idleAlarm != null) alarm.cancel(idleAlarm);
+        } catch (Exception ignored) {
+        }
+        idleAlarm = null;
     }
 
     private void scheduleSleep() {
