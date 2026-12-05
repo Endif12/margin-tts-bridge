@@ -29,7 +29,7 @@
 | --- | --- | --- | --- |
 | `/health` | GET | 无 | 探活 |
 | `/play` | POST | Bearer token | `{mode, azure:{key,region,voice}, rate, title, marks:[{at,chapter}], sentences:[...], start}` |
-| `/state` | GET | Bearer token | `{playing, paused, index, total, done, chars, title, chapter, error}` |
+| `/state` | GET | Bearer token | `{playing, paused, index, total, done, chars, title, chapter, current, error, lastTitle, lastCurrent, lastIndex, lastAt}` |
 | `/control` | POST | Bearer token | `{action: pause\|resume\|stop\|next\|prev}` |
 
 - 只绑定 `127.0.0.1`，外部网络不可达。
