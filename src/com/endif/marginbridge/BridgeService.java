@@ -150,6 +150,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     public void onCreate() {
         super.onCreate();
         audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        vaultPath = getSharedPreferences(PREFS, MODE_PRIVATE).getString("vaultPath", "");
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         if (pm != null) wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "marginbridge:playback");
         createChannel();
@@ -257,7 +258,10 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         final long stop = o.optLong("stopAt", 0);
         final String vault = o.optString("vaultPath", "");
         main.post(() -> {
-            if (vault != null && !vault.isEmpty()) vaultPath = vault;
+            if (vault != null && !vault.isEmpty()) {
+                vaultPath = vault;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("vaultPath", vault).apply();
+            }
             doPlay(list, m, title, marks, key, region, voice, r, start, stop);
         });
         return "{\"ok\":true,\"total\":" + list.size() + "}";
