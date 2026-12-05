@@ -302,7 +302,24 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     + ",\"title\":" + HttpBridge.json(bookTitle)
                     + ",\"chapter\":" + HttpBridge.json(currentChapter())
                     + ",\"current\":" + HttpBridge.json(currentSentence())
+                    + lastPosJson()
                     + ",\"error\":" + HttpBridge.json(error) + "}";
+        }
+    }
+
+    // Last persisted sentence, independent of the vault permission. The
+    // plugin polls this after a stop/restart to put the reader back on it.
+    private String lastPosJson() {
+        try {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            String cur = p.getString("posCurrent", "");
+            if (cur == null || cur.isEmpty()) return "";
+            return ",\"lastTitle\":" + HttpBridge.json(p.getString("posTitle", ""))
+                    + ",\"lastCurrent\":" + HttpBridge.json(cur)
+                    + ",\"lastIndex\":" + p.getInt("posIndex", 0)
+                    + ",\"lastAt\":" + p.getLong("posAt", 0);
+        } catch (Exception e) {
+            return "";
         }
     }
 
@@ -408,7 +425,6 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     // even after both apps were killed. Written to .obsidian/ to stay out of
     // the file list; atomic temp+rename so a half write is never read.
     private void writePosition(boolean force) {
-        if (!canWriteVault()) return;
         long now = System.currentTimeMillis();
         if (!force && now - lastPosWrite < 10000) return;
         lastPosWrite = now;
@@ -421,6 +437,19 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             current = currentSentence();
         }
         if (title.isEmpty() || current.isEmpty()) return;
+        // Remember the last sentence even when the vault is not writable (no
+        // "all files" permission): /state hands it back after a restart, so
+        // the reader can still resume where playback stopped.
+        try {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putString("posTitle", title)
+                    .putString("posCurrent", current)
+                    .putInt("posIndex", idx)
+                    .putLong("posAt", now)
+                    .commit();
+        } catch (Exception ignored) {
+        }
+        if (!canWriteVault()) return;
         final String json = "{\"title\":" + HttpBridge.json(title)
                 + ",\"index\":" + idx
                 + ",\"current\":" + HttpBridge.json(current)
@@ -816,6 +845,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             prunePrepared(index - 1);
             if (paused) {
                 updateSessionState();
+                // A paused skip changes where the reader must resume; persist
+                // it right away so killing both apps cannot lose the move.
+                writePosition(true);
                 return;
             }
         }
