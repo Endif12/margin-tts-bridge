@@ -54,6 +54,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     static final String ACTION_STOP = "com.endif.marginbridge.STOP";
     static final String ACTION_NEXT = "com.endif.marginbridge.NEXT";
     static final String ACTION_PREV = "com.endif.marginbridge.PREV";
+    private static final long IDLE_STOP_MS = 30 * 60 * 1000L;
 
     private static final String CHANNEL = "bridge";
     private static final String PREFS = "bridge";
@@ -99,6 +100,24 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 main.post(BridgeService.this::pause);
             }
         }
+    };
+    // Standby for half an hour with nothing playing: leave the notification
+    // bar too (a foreground service must stop to drop its notification).
+    private final Runnable idleStop = () -> {
+        boolean idle;
+        synchronized (lock) { idle = !playing && !paused; }
+        if (!idle) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE);
+            else stopForeground(true);
+        } catch (Exception ignored) {
+        }
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) nm.cancel(1);
+        } catch (Exception ignored) {
+        }
+        stopSelf();
     };
     // Epoch ms from the plugin's bedtime timer; 0 disables it.
     private volatile long stopAt = 0;
@@ -171,6 +190,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         startForegroundSafe();
+        scheduleIdleStop();
         String action = intent == null ? ACTION_START : intent.getAction();
         if (ACTION_PAUSE.equals(action)) pause();
         else if (ACTION_RESUME.equals(action)) resume();
@@ -190,6 +210,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     public void onDestroy() {
         try { unregisterReceiver(noisyReceiver); } catch (Exception ignored) { }
         stopPlayback();
+        main.removeCallbacks(idleStop);
         if (bridge != null) bridge.stop();
         if (tts != null) {
             try {
@@ -317,6 +338,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         updateMetadata();
         updateNotification();
         writePosition(true);
+        cancelIdleStop();
         main.removeCallbacks(posTick);
         main.postDelayed(posTick, 15000);
     }
@@ -392,6 +414,15 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
         else throw new Exception("未知操作：" + action);
         return "{\"ok\":true}";
+    }
+
+    private void scheduleIdleStop() {
+        main.removeCallbacks(idleStop);
+        main.postDelayed(idleStop, IDLE_STOP_MS);
+    }
+
+    private void cancelIdleStop() {
+        main.removeCallbacks(idleStop);
     }
 
     private void scheduleSleep() {
@@ -710,6 +741,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         main.removeCallbacks(countdownTick);
         updateSessionState();
         updateNotification();
+        scheduleIdleStop();
     }
 
     void skip(int delta) {
@@ -754,6 +786,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         main.removeCallbacks(countdownTick);
         updateSessionState();
         updateNotification();
+        scheduleIdleStop();
     }
 
     private void stopInternal() {
