@@ -457,15 +457,6 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         main.postDelayed(countdownTick, delay);
     }
 
-    private String withCountdown(String base) {
-        long at = stopAt;
-        if (at <= 0) return base;
-        long left = at - System.currentTimeMillis();
-        if (left <= 0) return base;
-        long mins = (left + 59999) / 60000;
-        return base + " · " + mins + "分";
-    }
-
     private String timerPrefix() {
         long at = stopAt;
         if (at <= 0) return "";
