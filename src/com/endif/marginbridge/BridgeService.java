@@ -12,6 +12,8 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.media.session.MediaSession;
@@ -90,7 +92,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         boolean run;
         synchronized (lock) { run = playing && !paused; }
         if (!run) return;
-        writePosition(true);
+        writePosition(false);
         main.postDelayed(this.posTick, 15000);
     };
     // Headset unplugged / Bluetooth disconnected: pause like every other
@@ -100,6 +102,25 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         public void onReceive(Context context, Intent intent) {
             if (intent != null && AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
                 main.post(BridgeService.this::pause);
+            }
+        }
+    };
+    // Some ROMs do not send ACTION_AUDIO_BECOMING_NOISY for Bluetooth case /
+    // disconnect; the device callback catches the removed output directly.
+    private final AudioDeviceCallback deviceCallback = new AudioDeviceCallback() {
+        @Override
+        public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
+            if (removed == null) return;
+            for (AudioDeviceInfo d : removed) {
+                int t = d.getType();
+                if (t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                        || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                        || t == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                        || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                        || t == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                    main.post(BridgeService.this::pause);
+                    return;
+                }
             }
         }
     };
@@ -202,6 +223,10 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             }
         } catch (Exception ignored) {
         }
+        try {
+            if (audio != null) audio.registerAudioDeviceCallback(deviceCallback, main);
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -228,6 +253,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         destroyed = true;
         if (current == this) current = null;
         try { unregisterReceiver(noisyReceiver); } catch (Exception ignored) { }
+        try { if (audio != null) audio.unregisterAudioDeviceCallback(deviceCallback); } catch (Exception ignored) { }
         stopPlayback();
         cancelIdleStop();
         try {
@@ -400,7 +426,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 + ",\"current\":" + HttpBridge.json(current)
                 + ",\"at\":" + now + "}";
         final String base = vaultPath;
-        new Thread(() -> {
+        Runnable write = () -> {
             try {
                 File dir = new File(base, ".obsidian");
                 if (!dir.exists() && !dir.mkdirs()) return;
@@ -419,7 +445,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 }
             } catch (Exception ignored) {
             }
-        }).start();
+        };
+        if (force) write.run();
+        else new Thread(write).start();
     }
 
     @Override
