@@ -84,6 +84,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private String error = "";
     private String vaultPath = "";
     private long lastPosWrite = 0;
+    private boolean destroyed = false;
     private final Runnable posTick = () -> {
         boolean run;
         synchronized (lock) { run = playing && !paused; }
@@ -208,9 +209,20 @@ public class BridgeService extends Service implements HttpBridge.Routes {
 
     @Override
     public void onDestroy() {
+        destroyed = true;
         try { unregisterReceiver(noisyReceiver); } catch (Exception ignored) { }
         stopPlayback();
         main.removeCallbacks(idleStop);
+        try {
+            if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE);
+            else stopForeground(true);
+        } catch (Exception ignored) {
+        }
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) nm.cancel(1);
+        } catch (Exception ignored) {
+        }
         if (bridge != null) bridge.stop();
         if (tts != null) {
             try {
@@ -937,6 +949,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     }
 
     private void updateNotification() {
+        if (destroyed) return;
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.notify(1, buildNotification());
     }
