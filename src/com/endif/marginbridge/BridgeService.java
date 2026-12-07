@@ -76,6 +76,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private String azKey = "";
     private final List<String> azKeys = new ArrayList<>();
     private final List<String> azKeyRegions = new ArrayList<>();
+    private final List<Integer> keyChars = new ArrayList<>();
     private int keyIndex = -1;
     private String azRegion = "eastasia";
     private String azVoice = "zh-CN-XiaoxiaoNeural";
@@ -308,6 +309,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     + lastPosJson()
                     + ",\"keyIndex\":" + keyIndex
                     + ",\"keyCount\":" + azKeys.size()
+                    + ",\"keyChars\":" + keyCharsJson()
                     + ",\"error\":" + HttpBridge.json(error) + "}";
         }
     }
@@ -326,6 +328,17 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         } catch (Exception e) {
             return "";
         }
+    }
+
+    // Characters synthesized per key in this session, so the plugin can keep
+    // independent usage counters for KEY 1 and KEY 2.
+    private String keyCharsJson() {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < keyChars.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(keyChars.get(i));
+        }
+        return sb.append(']').toString();
     }
 
     // Text of the sentence being spoken right now: the plugin uses it to find
@@ -408,6 +421,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             }
             azKeys.clear();
             azKeyRegions.clear();
+            keyChars.clear();
             if (keys != null) {
                 for (int i = 0; i < keys.size(); i++) {
                     String k = keys.get(i);
@@ -415,6 +429,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     azKeys.add(k.trim());
                     String rg = (regions != null && i < regions.size()) ? regions.get(i) : "";
                     azKeyRegions.add(rg == null || rg.trim().isEmpty() ? "eastasia" : rg.trim());
+                    keyChars.add(0);
                 }
             }
             azKey = azKeys.isEmpty() ? "" : azKeys.get(0);
@@ -787,6 +802,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 // as one starts throttling or runs out of quota.
                 byte[] bytes = null;
                 Exception last = null;
+                int usedIdx = -1;
                 for (int attempt = 0; attempt < 6; attempt++) {
                     synchronized (lock) {
                         if (myGen != gen) return;
@@ -809,6 +825,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     }
                     final String key = keyAt(kIdx);
                     final String region = regionAt(kIdx);
+                    usedIdx = kIdx;
                     try {
                         bytes = AzureTts.synthesize(text, key, region, azVoice);
                         last = null;
@@ -847,6 +864,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     prepared.put(i, f);
                     pending.remove(i);
                     chars += text.length();
+                    if (usedIdx >= 0 && usedIdx < keyChars.size()) {
+                        keyChars.set(usedIdx, keyChars.get(usedIdx) + text.length());
+                    }
                     // A transient failure is over; stop reporting it so the
                     // plugin does not tear the session down on a stale error.
                     error = "";
