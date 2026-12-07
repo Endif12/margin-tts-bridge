@@ -10,7 +10,7 @@
 
 ## 安装
 
-从本仓库的 [Releases](https://github.com/Endif12/margin-tts-bridge/releases) 下载 `margin-tts-bridge-1.30.apk`，在手机上允许「安装未知来源应用」后安装。没有上架应用商店。
+从本仓库的 [Releases](https://github.com/Endif12/margin-tts-bridge/releases) 下载 `margin-tts-bridge-1.31.apk`，在手机上允许「安装未知来源应用」后安装。没有上架应用商店。
 
 ## 使用
 
@@ -29,7 +29,7 @@
 | --- | --- | --- | --- |
 | `/health` | GET | 无 | 探活 |
 | `/play` | POST | Bearer token | `{mode: azure\|google\|system, azure:{key,key2,region,region2,keys:[],regions:[]}, google:{key,voice}, rate, title, marks:[{at,chapter}], sentences:[...], start}` |
-| `/state` | GET | Bearer token | `{playing, paused, index, total, done, chars, title, chapter, current, error, lastTitle, lastCurrent, lastIndex, lastAt, keyIndex, keyCount, keyChars:[...], googleChars, engine, fallback, usageMonth, usageChars:[...]}` |
+| `/state` | GET | Bearer token | `{playing, paused, index, total, done, chars, title, chapter, current, error, lastTitle, lastCurrent, lastIndex, lastAt, keyIndex, keyCount, keyChars:[...], googleChars:[chirp,wavenet], engine, fallback, usageMonth, usageChars:[...]}` |
 | `/control` | POST | Bearer token | `{action: pause\|resume\|stop\|next\|prev}` |
 
 - 只绑定 `127.0.0.1`，外部网络不可达。

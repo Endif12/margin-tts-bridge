@@ -13,7 +13,7 @@ Write-Host "aapt2 compile..."
 if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
 
 Write-Host "aapt2 link..."
-& "$bt\aapt2.exe" link -o "$build\base.apk" -I $androidJar -R "$build\res.zip" --java "$build\gen" --manifest "$proj\AndroidManifest.xml" --min-sdk-version 26 --target-sdk-version 34 --version-code 31 --version-name 1.30
+& "$bt\aapt2.exe" link -o "$build\base.apk" -I $androidJar -R "$build\res.zip" --java "$build\gen" --manifest "$proj\AndroidManifest.xml" --min-sdk-version 26 --target-sdk-version 34 --version-code 32 --version-name 1.31
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 
 Write-Host "javac..."
@@ -44,7 +44,7 @@ if (-not (Test-Path $ks)) {
 }
 
 Write-Host "sign..."
-$out = "$proj\dist\margin-tts-bridge-1.30.apk"
+$out = "$proj\dist\margin-tts-bridge-1.31.apk"
 & "$bt\apksigner.bat" sign --ks $ks --ks-pass pass:marginbridge --key-pass pass:marginbridge --out $out "$build\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw "apksigner failed" }
 & "$bt\apksigner.bat" verify --print-certs $out | Select-Object -First 2

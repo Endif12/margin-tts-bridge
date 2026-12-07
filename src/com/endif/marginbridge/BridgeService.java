@@ -80,7 +80,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private int keyIndex = -1;
     private String googleKey = "";
     private String googleVoice = "cmn-CN-Chirp3-HD-Aoede";
-    private int googleChars = 0;
+    private final int[] googleChars = new int[2];
     private boolean fallbackSystem = false;
     private long cloudRetryAt = 0;
     private String azRegion = "eastasia";
@@ -315,7 +315,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     + ",\"keyIndex\":" + keyIndex
                     + ",\"keyCount\":" + azKeys.size()
                     + ",\"keyChars\":" + keyCharsJson()
-                    + ",\"googleChars\":" + googleChars
+                    + ",\"googleChars\":" + googleCharsJson()
                     + ",\"engine\":" + HttpBridge.json(mode)
                     + ",\"fallback\":" + fallbackSystem
                     + ",\"usageMonth\":" + HttpBridge.json(monthKey())
@@ -351,6 +351,11 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         return sb.append(']').toString();
     }
 
+    // Google characters per voice family in this session: [Chirp3, WaveNet].
+    private String googleCharsJson() {
+        return "[" + googleChars[0] + "," + googleChars[1] + "]";
+    }
+
     // The app's own monthly counters, so usage is never lost when Obsidian is
     // frozen or the foreground service restarts mid-book.
     private String monthKey() {
@@ -364,11 +369,12 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         try {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             String month = monthKey();
-            int i = idx >= 2 ? 2 : (idx == 1 ? 1 : 0);
+            int i = idx >= 3 ? 3 : (idx == 2 ? 2 : (idx == 1 ? 1 : 0));
             int cur;
             if (!month.equals(p.getString("usageMonth", ""))) {
                 p.edit().putString("usageMonth", month)
-                        .putInt("usage0", 0).putInt("usage1", 0).putInt("usage2", 0).commit();
+                        .putInt("usage0", 0).putInt("usage1", 0)
+                        .putInt("usage2", 0).putInt("usage3", 0).commit();
                 cur = 0;
             } else {
                 cur = p.getInt("usage" + i, 0);
@@ -381,11 +387,11 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private String usageCharsJson() {
         try {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            if (!monthKey().equals(p.getString("usageMonth", ""))) return "[0,0,0]";
+            if (!monthKey().equals(p.getString("usageMonth", ""))) return "[0,0,0,0]";
             return "[" + p.getInt("usage0", 0) + "," + p.getInt("usage1", 0)
-                    + "," + p.getInt("usage2", 0) + "]";
+                    + "," + p.getInt("usage2", 0) + "," + p.getInt("usage3", 0) + "]";
         } catch (Exception e) {
-            return "[0,0,0]";
+            return "[0,0,0,0]";
         }
     }
 
@@ -465,7 +471,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             markChapter.clear();
             googleKey = gKey == null ? "" : gKey.trim();
             googleVoice = (gVoice == null || gVoice.trim().isEmpty()) ? "cmn-CN-Chirp3-HD-Aoede" : gVoice.trim();
-            googleChars = 0;
+            googleChars[0] = 0;
+            googleChars[1] = 0;
             fallbackSystem = false;
             cloudRetryAt = 0;
             if (marks != null) {
@@ -951,7 +958,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     pending.remove(i);
                     chars += text.length();
                     if (google) {
-                        googleChars += text.length();
+                        int gi = googleVoice.toLowerCase(java.util.Locale.US).contains("chirp") ? 0 : 1;
+                        googleChars[gi] += text.length();
+                        usedIdx = 2 + gi;
                     } else if (usedIdx >= 0 && usedIdx < keyChars.size()) {
                         keyChars.set(usedIdx, keyChars.get(usedIdx) + text.length());
                     }
