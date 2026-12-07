@@ -15,8 +15,9 @@ import android.media.AudioAttributes;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
 import android.media.MediaPlayer;
-import android.media.ToneGenerator;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
@@ -1329,14 +1330,59 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     }
 
     private void playChapterTone() {
-        // Play on the media stream (same as the speech audio), so silent mode
-        // and muted notification sounds don't hide the cue.
-        try {
-            ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_MUSIC, 75);
-            tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 180);
-            main.postDelayed(tg::release, 500);
-        } catch (Exception ignored) {
-        }
+        // A two-note chime generated in-app on the media stream: longer and
+        // more noticeable than a single ToneGenerator beep, and silent mode
+        // does not mute it.
+        new Thread(() -> {
+            AudioTrack track = null;
+            try {
+                final int sr = 24000;
+                final double[] notes = {880.0, 1174.66};
+                final int noteMs = 300;
+                final int gapMs = 70;
+                int samples = (noteMs * notes.length + gapMs * (notes.length - 1)) * sr / 1000;
+                short[] buf = new short[samples];
+                int pos = 0;
+                for (int n = 0; n < notes.length; n++) {
+                    int len = noteMs * sr / 1000;
+                    for (int i = 0; i < len; i++) {
+                        double t = (double) i / sr;
+                        double attack = Math.min(1.0, i / (0.015 * sr));
+                        double release = Math.min(1.0, (len - i) / (0.10 * sr));
+                        double env = attack * release;
+                        double s = Math.sin(2 * Math.PI * notes[n] * t) * 0.28
+                                + Math.sin(2 * Math.PI * notes[n] * 2 * t) * 0.05;
+                        buf[pos++] = (short) (s * env * Short.MAX_VALUE);
+                    }
+                    if (n < notes.length - 1) pos += gapMs * sr / 1000;
+                }
+                track = new AudioTrack.Builder()
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build())
+                        .setAudioFormat(new AudioFormat.Builder()
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(sr)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                .build())
+                        .setBufferSizeInBytes(buf.length * 2)
+                        .setTransferMode(AudioTrack.MODE_STATIC)
+                        .build();
+                track.write(buf, 0, buf.length);
+                track.play();
+                Thread.sleep(900);
+            } catch (Exception ignored) {
+            } finally {
+                try {
+                    if (track != null) {
+                        track.stop();
+                        track.release();
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }).start();
     }
 
     private void updateMetadata() {
