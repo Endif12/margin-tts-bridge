@@ -310,6 +310,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     + ",\"keyIndex\":" + keyIndex
                     + ",\"keyCount\":" + azKeys.size()
                     + ",\"keyChars\":" + keyCharsJson()
+                    + ",\"usageMonth\":" + HttpBridge.json(monthKey())
+                    + ",\"usageChars\":" + usageCharsJson()
                     + ",\"error\":" + HttpBridge.json(error) + "}";
         }
     }
@@ -339,6 +341,43 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             sb.append(keyChars.get(i));
         }
         return sb.append(']').toString();
+    }
+
+    // The app's own monthly counters, so usage is never lost when Obsidian is
+    // frozen or the foreground service restarts mid-book.
+    private String monthKey() {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        return String.format(java.util.Locale.US, "%04d-%02d",
+                c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH) + 1);
+    }
+
+    private void bumpMonthlyUsage(int idx, int n) {
+        if (idx < 0 || n <= 0) return;
+        try {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            String month = monthKey();
+            int i = idx == 1 ? 1 : 0;
+            int cur;
+            if (!month.equals(p.getString("usageMonth", ""))) {
+                p.edit().putString("usageMonth", month)
+                        .putInt("usage0", 0).putInt("usage1", 0).commit();
+                cur = 0;
+            } else {
+                cur = p.getInt("usage" + i, 0);
+            }
+            p.edit().putInt("usage" + i, cur + n).commit();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String usageCharsJson() {
+        try {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            if (!monthKey().equals(p.getString("usageMonth", ""))) return "[0,0]";
+            return "[" + p.getInt("usage0", 0) + "," + p.getInt("usage1", 0) + "]";
+        } catch (Exception e) {
+            return "[0,0]";
+        }
     }
 
     // Text of the sentence being spoken right now: the plugin uses it to find
@@ -871,26 +910,36 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     // plugin does not tear the session down on a stale error.
                     error = "";
                 }
+                bumpMonthlyUsage(usedIdx, text.length());
                 main.post(this::maybePlay);
             } catch (Exception e) {
-                final String msg;
-                synchronized (lock) {
-                    pending.remove(i);
-                    msg = String.valueOf(e.getMessage());
-                    error = msg;
-                    errors++;
-                }
+                final String msg = String.valueOf(e.getMessage());
                 final boolean fatal = msg.contains("HTTP 401") || msg.contains("HTTP 403")
                         || msg.contains("HTTP 404") || msg.contains("没有 Azure Key");
+                final boolean isCurrent;
+                synchronized (lock) {
+                    pending.remove(i);
+                    // Prefetch failures stay quiet: playback can still go on.
+                    isCurrent = (index == i);
+                    if (isCurrent) error = msg;
+                }
                 main.post(() -> {
                     synchronized (lock) {
-                        if (fatal || errors >= 3) {
+                        if (fatal) {
+                            error = msg;
                             finish();
                             return;
                         }
-                        if (index == i && index < sentences.size()) index++;
+                        // Never skip a sentence. If the one we are waiting for
+                        // cannot be synthesized, pause right here; pressing
+                        // play retries the same sentence.
+                        if (isCurrent && playing && !paused) {
+                            paused = true;
+                            error = "语音服务暂时不可用，已暂停在本句；恢复后点继续";
+                        }
                     }
-                    maybePlay();
+                    updateSessionState();
+                    updateNotification();
                 });
             }
         });
