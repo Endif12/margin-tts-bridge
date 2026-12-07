@@ -75,6 +75,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private String mode = "azure";
     private String azKey = "";
     private final List<String> azKeys = new ArrayList<>();
+    private final List<String> azKeyRegions = new ArrayList<>();
     private int keyIndex = -1;
     private String azRegion = "eastasia";
     private String azVoice = "zh-CN-XiaoxiaoNeural";
@@ -349,21 +350,31 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         final JSONArray marks = o.optJSONArray("marks");
         final String key = az == null ? "" : az.optString("key", "");
         final String key2 = az == null ? "" : az.optString("key2", "");
-        final List<String> keyList = new ArrayList<>();
+        final String region = az == null ? "eastasia" : az.optString("region", "eastasia");
+        final String region2 = az == null ? "" : az.optString("region2", "");
+        // Keys may live in different regions (one per account/resource); keep
+        // them aligned with a per-key region list.
+        final java.util.LinkedHashMap<String, String> keyMap = new java.util.LinkedHashMap<>();
         if (az != null) {
             JSONArray ka = az.optJSONArray("keys");
+            JSONArray ra = az.optJSONArray("regions");
             if (ka != null) {
                 for (int i = 0; i < ka.length(); i++) {
                     String k = String.valueOf(ka.optString(i, "")).trim();
-                    if (!k.isEmpty() && !keyList.contains(k)) keyList.add(k);
+                    if (k.isEmpty() || keyMap.containsKey(k)) continue;
+                    String rg = (ra != null && i < ra.length()) ? ra.optString(i, "").trim() : "";
+                    keyMap.put(k, rg.isEmpty() ? region : rg);
                 }
             }
         }
-        for (String k : new String[]{key, key2}) {
-            String v = k == null ? "" : k.trim();
-            if (!v.isEmpty() && !keyList.contains(v)) keyList.add(v);
+        String v1 = key == null ? "" : key.trim();
+        if (!v1.isEmpty() && !keyMap.containsKey(v1)) keyMap.put(v1, region);
+        String v2 = key2 == null ? "" : key2.trim();
+        if (!v2.isEmpty() && !keyMap.containsKey(v2)) {
+            keyMap.put(v2, region2 == null || region2.trim().isEmpty() ? region : region2.trim());
         }
-        final String region = az == null ? "eastasia" : az.optString("region", "eastasia");
+        final List<String> keyList = new ArrayList<>(keyMap.keySet());
+        final List<String> regionList = new ArrayList<>(keyMap.values());
         final String voice = az == null ? "zh-CN-XiaoxiaoNeural" : az.optString("voice", "zh-CN-XiaoxiaoNeural");
         final float r = (float) o.optDouble("rate", 1.0);
         final int start = o.optInt("start", 0);
@@ -374,13 +385,13 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 vaultPath = vault;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("vaultPath", vault).apply();
             }
-            doPlay(list, m, title, marks, keyList, region, voice, r, start, stop);
+            doPlay(list, m, title, marks, keyList, regionList, voice, r, start, stop);
         });
         return "{\"ok\":true,\"total\":" + list.size() + "}";
     }
 
     private void doPlay(List<String> list, String m, String title, JSONArray marks,
-                        List<String> keys, String region, String voice, float r, int start, long stop) {
+                        List<String> keys, List<String> regions, String voice, float r, int start, long stop) {
         synchronized (lock) {
             stopInternal();
             mode = m;
@@ -396,14 +407,19 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 }
             }
             azKeys.clear();
+            azKeyRegions.clear();
             if (keys != null) {
-                for (String k : keys) {
-                    if (k != null && !k.trim().isEmpty()) azKeys.add(k.trim());
+                for (int i = 0; i < keys.size(); i++) {
+                    String k = keys.get(i);
+                    if (k == null || k.trim().isEmpty()) continue;
+                    azKeys.add(k.trim());
+                    String rg = (regions != null && i < regions.size()) ? regions.get(i) : "";
+                    azKeyRegions.add(rg == null || rg.trim().isEmpty() ? "eastasia" : rg.trim());
                 }
             }
             azKey = azKeys.isEmpty() ? "" : azKeys.get(0);
+            azRegion = azKeyRegions.isEmpty() ? "eastasia" : azKeyRegions.get(0);
             keyIndex = azKeys.isEmpty() ? -1 : 0;
-            azRegion = region;
             azVoice = voice;
             rate = (r < 0.1f || r > 5f) ? 1f : r;
             sentences.clear();
@@ -692,10 +708,10 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
     }
 
-    // First key that is allowed right now; null when every key is cooling down.
-    private String pickKey() {
+    // First key that is allowed right now; -1 when every key is cooling down.
+    private int pickKeyIndex() {
         synchronized (lock) {
-            if (azKeys.isEmpty()) return azKey;
+            if (azKeys.isEmpty()) return (azKey == null || azKey.isEmpty()) ? -1 : 0;
             long now = System.currentTimeMillis();
             long soonest = Long.MAX_VALUE;
             int soonestIdx = 0;
@@ -704,7 +720,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 long until = keyCoolUntil(k);
                 if (until <= now) {
                     keyIndex = i;
-                    return k;
+                    return i;
                 }
                 if (until < soonest) {
                     soonest = until;
@@ -712,8 +728,18 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 }
             }
             keyIndex = soonestIdx;
-            return null;
+            return -1;
         }
+    }
+
+    private String keyAt(int idx) {
+        if (!azKeys.isEmpty() && idx >= 0 && idx < azKeys.size()) return azKeys.get(idx);
+        return azKey;
+    }
+
+    private String regionAt(int idx) {
+        if (!azKeyRegions.isEmpty() && idx >= 0 && idx < azKeyRegions.size()) return azKeyRegions.get(idx);
+        return azRegion;
     }
 
     private long keyWaitMs() {
@@ -765,8 +791,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     synchronized (lock) {
                         if (myGen != gen) return;
                     }
-                    String key = pickKey();
-                    if (key == null) {
+                    int kIdx = pickKeyIndex();
+                    if (kIdx < 0) {
                         // Every key is cooling down; wait for the soonest one.
                         long wait = keyWaitMs();
                         if (attempt >= 5 || wait <= 0) {
@@ -781,8 +807,10 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                         }
                         continue;
                     }
+                    final String key = keyAt(kIdx);
+                    final String region = regionAt(kIdx);
                     try {
-                        bytes = AzureTts.synthesize(text, key, azRegion, azVoice);
+                        bytes = AzureTts.synthesize(text, key, region, azVoice);
                         last = null;
                         break;
                     } catch (Exception e) {
@@ -792,7 +820,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                             markKeyFailure(key, (AzureTts.HttpError) e);
                             // Another key can take over immediately.
                             if (code == 429 || code == 401 || code == 403) {
-                                if (pickKey() != null) continue;
+                                if (pickKeyIndex() >= 0) continue;
                             }
                         }
                         boolean retryable = code == 429 || code == 408 || code == 500
