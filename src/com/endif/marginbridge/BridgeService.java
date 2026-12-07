@@ -16,12 +16,9 @@ import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
-import android.media.Ringtone;
-import android.media.RingtoneManager;
 import android.media.ToneGenerator;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
@@ -1332,19 +1329,12 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     }
 
     private void playChapterTone() {
+        // Play on the media stream (same as the speech audio), so silent mode
+        // and muted notification sounds don't hide the cue.
         try {
-            Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-            Ringtone r = RingtoneManager.getRingtone(this, uri);
-            if (r != null) {
-                r.play();
-                return;
-            }
-        } catch (Exception ignored) {
-        }
-        try {
-            ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80);
+            ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_MUSIC, 75);
             tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 180);
-            main.postDelayed(tg::release, 400);
+            main.postDelayed(tg::release, 500);
         } catch (Exception ignored) {
         }
     }
