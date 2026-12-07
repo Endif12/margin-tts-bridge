@@ -60,7 +60,7 @@ public class MainActivity extends Activity {
 
         TextView title = text("朗读桥", 26, TEXT, true);
         root.addView(title);
-        TextView subtitle = text("Margin Reader 的锁屏朗读服务", 13, MUTED, false);
+        TextView subtitle = text("Obsidian - Margin Reader插件的朗读服务", 13, MUTED, false);
         subtitle.setPadding(0, dp(4), 0, dp(18));
         root.addView(subtitle);
 
@@ -205,7 +205,7 @@ public class MainActivity extends Activity {
         note.setPadding(dp(4), dp(14), dp(4), 0);
         root.addView(note);
 
-        TextView footer = text("v1.28", 11, Color.rgb(120, 120, 120), false);
+        TextView footer = text("v1.29", 11, Color.rgb(120, 120, 120), false);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(0, dp(24), 0, 0);
         root.addView(footer);
