@@ -74,6 +74,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private String bookTitle = "";
     private String mode = "azure";
     private String azKey = "";
+    private final List<String> azKeys = new ArrayList<>();
+    private int keyIndex = -1;
     private String azRegion = "eastasia";
     private String azVoice = "zh-CN-XiaoxiaoNeural";
     private float rate = 1f;
@@ -303,6 +305,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     + ",\"chapter\":" + HttpBridge.json(currentChapter())
                     + ",\"current\":" + HttpBridge.json(currentSentence())
                     + lastPosJson()
+                    + ",\"keyIndex\":" + keyIndex
+                    + ",\"keyCount\":" + azKeys.size()
                     + ",\"error\":" + HttpBridge.json(error) + "}";
         }
     }
@@ -344,6 +348,21 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         final String title = o.optString("title", "");
         final JSONArray marks = o.optJSONArray("marks");
         final String key = az == null ? "" : az.optString("key", "");
+        final String key2 = az == null ? "" : az.optString("key2", "");
+        final List<String> keyList = new ArrayList<>();
+        if (az != null) {
+            JSONArray ka = az.optJSONArray("keys");
+            if (ka != null) {
+                for (int i = 0; i < ka.length(); i++) {
+                    String k = String.valueOf(ka.optString(i, "")).trim();
+                    if (!k.isEmpty() && !keyList.contains(k)) keyList.add(k);
+                }
+            }
+        }
+        for (String k : new String[]{key, key2}) {
+            String v = k == null ? "" : k.trim();
+            if (!v.isEmpty() && !keyList.contains(v)) keyList.add(v);
+        }
         final String region = az == null ? "eastasia" : az.optString("region", "eastasia");
         final String voice = az == null ? "zh-CN-XiaoxiaoNeural" : az.optString("voice", "zh-CN-XiaoxiaoNeural");
         final float r = (float) o.optDouble("rate", 1.0);
@@ -355,13 +374,13 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 vaultPath = vault;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("vaultPath", vault).apply();
             }
-            doPlay(list, m, title, marks, key, region, voice, r, start, stop);
+            doPlay(list, m, title, marks, keyList, region, voice, r, start, stop);
         });
         return "{\"ok\":true,\"total\":" + list.size() + "}";
     }
 
     private void doPlay(List<String> list, String m, String title, JSONArray marks,
-                        String key, String region, String voice, float r, int start, long stop) {
+                        List<String> keys, String region, String voice, float r, int start, long stop) {
         synchronized (lock) {
             stopInternal();
             mode = m;
@@ -376,7 +395,14 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     markChapter.add(mark.optString("chapter", ""));
                 }
             }
-            azKey = key;
+            azKeys.clear();
+            if (keys != null) {
+                for (String k : keys) {
+                    if (k != null && !k.trim().isEmpty()) azKeys.add(k.trim());
+                }
+            }
+            azKey = azKeys.isEmpty() ? "" : azKeys.get(0);
+            keyIndex = azKeys.isEmpty() ? -1 : 0;
             azRegion = region;
             azVoice = voice;
             rate = (r < 0.1f || r > 5f) ? 1f : r;
@@ -636,6 +662,85 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
     }
 
+    // ---------- Azure key pool ----------
+
+    private String keyId(String key) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] d = md.digest(key.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 8; i++) sb.append(String.format(java.util.Locale.US, "%02x", d[i]));
+            return sb.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(key.hashCode());
+        }
+    }
+
+    private long keyCoolUntil(String key) {
+        try {
+            return getSharedPreferences(PREFS, MODE_PRIVATE).getLong("key_" + keyId(key), 0L);
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private void coolKey(String key, long until) {
+        try {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putLong("key_" + keyId(key), until).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    // First key that is allowed right now; null when every key is cooling down.
+    private String pickKey() {
+        synchronized (lock) {
+            if (azKeys.isEmpty()) return azKey;
+            long now = System.currentTimeMillis();
+            long soonest = Long.MAX_VALUE;
+            int soonestIdx = 0;
+            for (int i = 0; i < azKeys.size(); i++) {
+                String k = azKeys.get(i);
+                long until = keyCoolUntil(k);
+                if (until <= now) {
+                    keyIndex = i;
+                    return k;
+                }
+                if (until < soonest) {
+                    soonest = until;
+                    soonestIdx = i;
+                }
+            }
+            keyIndex = soonestIdx;
+            return null;
+        }
+    }
+
+    private long keyWaitMs() {
+        synchronized (lock) {
+            long now = System.currentTimeMillis();
+            long min = Long.MAX_VALUE;
+            for (String k : azKeys) min = Math.min(min, keyCoolUntil(k));
+            if (min == Long.MAX_VALUE) return 0;
+            return Math.max(0, min - now);
+        }
+    }
+
+    // 429 = throttled (short cooldown, another key takes over), quota/auth
+    // failures put the key on a long cooldown so the other one carries on.
+    private void markKeyFailure(String key, AzureTts.HttpError e) {
+        long now = System.currentTimeMillis();
+        String body = String.valueOf(e.getMessage()).toLowerCase(java.util.Locale.US);
+        boolean quota = body.contains("quota") || body.contains("exhaust") || body.contains("credit")
+                || body.contains("out of") || body.contains("limit exceeded");
+        long until;
+        if (e.code == 401 || e.code == 403) until = now + 12L * 3600 * 1000;
+        else if (e.code == 429 && quota) until = now + 3600L * 1000;
+        else if (e.code == 429) until = now + Math.max(8000L, e.retryAfterMs);
+        else return;
+        coolKey(key, until);
+    }
+
     private void requestSynth(final int i) {
         final int myGen;
         synchronized (lock) {
@@ -652,25 +757,50 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 // 429 = Azure throttling (free tier caps requests per minute);
                 // 5xx and timeouts are transient too. Wait and retry instead of
                 // skipping the sentence — a single 429 used to end playback.
+                // With two keys the request switches to the other one as soon
+                // as one starts throttling or runs out of quota.
                 byte[] bytes = null;
                 Exception last = null;
-                for (int attempt = 0; attempt < 5; attempt++) {
+                for (int attempt = 0; attempt < 6; attempt++) {
                     synchronized (lock) {
                         if (myGen != gen) return;
                     }
+                    String key = pickKey();
+                    if (key == null) {
+                        // Every key is cooling down; wait for the soonest one.
+                        long wait = keyWaitMs();
+                        if (attempt >= 5 || wait <= 0) {
+                            last = new java.io.IOException("所有 Azure Key 都暂时不可用（限流/额度用尽）");
+                            break;
+                        }
+                        try {
+                            Thread.sleep(Math.min(4000, Math.max(400, wait)));
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                        continue;
+                    }
                     try {
-                        bytes = AzureTts.synthesize(text, azKey, azRegion, azVoice);
+                        bytes = AzureTts.synthesize(text, key, azRegion, azVoice);
                         last = null;
                         break;
                     } catch (Exception e) {
                         last = e;
                         int code = (e instanceof AzureTts.HttpError) ? ((AzureTts.HttpError) e).code : -1;
+                        if (e instanceof AzureTts.HttpError) {
+                            markKeyFailure(key, (AzureTts.HttpError) e);
+                            // Another key can take over immediately.
+                            if (code == 429 || code == 401 || code == 403) {
+                                if (pickKey() != null) continue;
+                            }
+                        }
                         boolean retryable = code == 429 || code == 408 || code == 500
                                 || code == 502 || code == 503 || code == 504 || code < 0;
-                        if (!retryable || attempt >= 4) break;
+                        if (!retryable || attempt >= 5) break;
                         long wait = (e instanceof AzureTts.HttpError)
                                 ? ((AzureTts.HttpError) e).retryAfterMs : 0;
-                        if (wait <= 0) wait = 1000L * (1L << attempt);
+                        if (wait <= 0) wait = 1000L * (1L << Math.min(attempt, 3));
                         wait = Math.min(8000, Math.max(600, wait));
                         try {
                             Thread.sleep(wait);
