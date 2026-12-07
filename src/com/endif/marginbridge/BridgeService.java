@@ -16,8 +16,12 @@ import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.media.ToneGenerator;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
@@ -83,6 +87,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private final int[] googleChars = new int[2];
     private boolean fallbackSystem = false;
     private long cloudRetryAt = 0;
+    private boolean chapterSound = true;
+    private String lastChapter = "";
+    private long chapterSoundAt = 0;
     private String azRegion = "eastasia";
     private String azVoice = "zh-CN-XiaoxiaoNeural";
     private float rate = 1f;
@@ -449,26 +456,29 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         final float r = (float) o.optDouble("rate", 1.0);
         final int start = o.optInt("start", 0);
         final long stop = o.optLong("stopAt", 0);
+        final boolean chapterSoundOn = o.optBoolean("chapterSound", true);
         final String vault = o.optString("vaultPath", "");
         main.post(() -> {
             if (vault != null && !vault.isEmpty()) {
                 vaultPath = vault;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("vaultPath", vault).apply();
             }
-            doPlay(list, m, title, marks, keyList, regionList, voice, gKey, gVoice, r, start, stop);
+            doPlay(list, m, title, marks, keyList, regionList, voice, gKey, gVoice, r, start, stop, chapterSoundOn);
         });
         return "{\"ok\":true,\"total\":" + list.size() + "}";
     }
 
     private void doPlay(List<String> list, String m, String title, JSONArray marks,
                         List<String> keys, List<String> regions, String voice,
-                        String gKey, String gVoice, float r, int start, long stop) {
+                        String gKey, String gVoice, float r, int start, long stop,
+                        boolean chapterSoundOn) {
         synchronized (lock) {
             stopInternal();
             mode = m;
             bookTitle = title == null ? "" : title;
             markAt.clear();
             markChapter.clear();
+            chapterSound = chapterSoundOn;
             googleKey = gKey == null ? "" : gKey.trim();
             googleVoice = (gVoice == null || gVoice.trim().isEmpty()) ? "cmn-CN-Chirp3-HD-Aoede" : gVoice.trim();
             googleChars[0] = 0;
@@ -507,6 +517,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             pending.clear();
             clearCacheFiles();
             index = Math.max(0, Math.min(start, sentences.size() - 1));
+            lastChapter = currentChapter();
             playing = true;
             paused = false;
             done = false;
@@ -717,6 +728,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 updateSessionState();
                 return;
             }
+            maybeChapterSound();
             try {
                 final MediaPlayer mp = new MediaPlayer();
                 mp.setAudioAttributes(new AudioAttributes.Builder()
@@ -1006,6 +1018,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             if (!playing || paused || done || index >= sentences.size() || tts == null) return;
             final int i = index;
             final int myGen = gen;
+            maybeChapterSound();
             setSystemListener(myGen);
             tts.speak(sentences.get(i), TextToSpeech.QUEUE_FLUSH, null, "b" + i);
             updateSessionState();
@@ -1298,6 +1311,42 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             else break;
         }
         return ch;
+    }
+
+    // A short system notification tone when playback crosses into a new
+    // chapter; the first sentence of a fresh session stays silent.
+    private void maybeChapterSound() {
+        if (!chapterSound) return;
+        String ch = currentChapter();
+        if (ch == null || ch.isEmpty()) return;
+        if (lastChapter == null || lastChapter.isEmpty()) {
+            lastChapter = ch;
+            return;
+        }
+        if (ch.equals(lastChapter)) return;
+        lastChapter = ch;
+        long now = System.currentTimeMillis();
+        if (now - chapterSoundAt < 1000) return;
+        chapterSoundAt = now;
+        playChapterTone();
+    }
+
+    private void playChapterTone() {
+        try {
+            Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            Ringtone r = RingtoneManager.getRingtone(this, uri);
+            if (r != null) {
+                r.play();
+                return;
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80);
+            tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 180);
+            main.postDelayed(tg::release, 400);
+        } catch (Exception ignored) {
+        }
     }
 
     private void updateMetadata() {
