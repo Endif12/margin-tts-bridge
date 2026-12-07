@@ -12,6 +12,20 @@ import java.nio.charset.StandardCharsets;
 final class AzureTts {
     private AzureTts() {}
 
+    // Carries the status so the service can decide whether to retry: 429 is
+    // Azure throttling (free tier: 20 requests/minute) and clears up after a
+    // short wait, while 401/403 mean the key or region is wrong.
+    static final class HttpError extends IOException {
+        final int code;
+        final long retryAfterMs;
+
+        HttpError(int code, String message, long retryAfterMs) {
+            super(message);
+            this.code = code;
+            this.retryAfterMs = retryAfterMs;
+        }
+    }
+
     static byte[] synthesize(String text, String key, String region, String voice) throws IOException {
         if (key == null || key.trim().isEmpty()) throw new IOException("没有 Azure Key");
         if (text == null || text.trim().isEmpty()) return new byte[0];
@@ -36,13 +50,21 @@ final class AzureTts {
         }
         int code = c.getResponseCode();
         if (code != 200) {
+            long retryAfter = 0;
+            try {
+                String ra = c.getHeaderField("Retry-After");
+                if (ra != null && !ra.trim().isEmpty()) {
+                    retryAfter = (long) (Double.parseDouble(ra.trim()) * 1000);
+                }
+            } catch (Exception ignored) {
+            }
             String msg = "";
             try (InputStream es = c.getErrorStream()) {
                 if (es != null) msg = new String(readAll(es), StandardCharsets.UTF_8);
             } catch (Exception ignored) {
             }
             if (msg.length() > 200) msg = msg.substring(0, 200);
-            throw new IOException("Azure HTTP " + code + (msg.isEmpty() ? "" : "：" + msg));
+            throw new HttpError(code, "Azure HTTP " + code + (msg.isEmpty() ? "" : "：" + msg), retryAfter);
         }
         try (InputStream is = c.getInputStream()) {
             return readAll(is);

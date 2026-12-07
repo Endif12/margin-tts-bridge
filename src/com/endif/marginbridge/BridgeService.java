@@ -637,9 +637,11 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     }
 
     private void requestSynth(final int i) {
+        final int myGen;
         synchronized (lock) {
             if (i < 0 || i >= sentences.size() || prepared.containsKey(i) || pending.contains(i)) return;
             pending.add(i);
+            myGen = gen;
         }
         final String text;
         synchronized (lock) {
@@ -647,7 +649,38 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
         synth.submit(() -> {
             try {
-                byte[] bytes = AzureTts.synthesize(text, azKey, azRegion, azVoice);
+                // 429 = Azure throttling (free tier caps requests per minute);
+                // 5xx and timeouts are transient too. Wait and retry instead of
+                // skipping the sentence — a single 429 used to end playback.
+                byte[] bytes = null;
+                Exception last = null;
+                for (int attempt = 0; attempt < 5; attempt++) {
+                    synchronized (lock) {
+                        if (myGen != gen) return;
+                    }
+                    try {
+                        bytes = AzureTts.synthesize(text, azKey, azRegion, azVoice);
+                        last = null;
+                        break;
+                    } catch (Exception e) {
+                        last = e;
+                        int code = (e instanceof AzureTts.HttpError) ? ((AzureTts.HttpError) e).code : -1;
+                        boolean retryable = code == 429 || code == 408 || code == 500
+                                || code == 502 || code == 503 || code == 504 || code < 0;
+                        if (!retryable || attempt >= 4) break;
+                        long wait = (e instanceof AzureTts.HttpError)
+                                ? ((AzureTts.HttpError) e).retryAfterMs : 0;
+                        if (wait <= 0) wait = 1000L * (1L << attempt);
+                        wait = Math.min(8000, Math.max(600, wait));
+                        try {
+                            Thread.sleep(wait);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                }
+                if (last != null) throw last;
                 File f = new File(getCacheDir(), "bridge_" + i + ".mp3");
                 try (FileOutputStream out = new FileOutputStream(f)) {
                     out.write(bytes);
@@ -656,16 +689,21 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     prepared.put(i, f);
                     pending.remove(i);
                     chars += text.length();
+                    // A transient failure is over; stop reporting it so the
+                    // plugin does not tear the session down on a stale error.
+                    error = "";
                 }
                 main.post(this::maybePlay);
             } catch (Exception e) {
+                final String msg;
                 synchronized (lock) {
                     pending.remove(i);
-                    error = String.valueOf(e.getMessage());
+                    msg = String.valueOf(e.getMessage());
+                    error = msg;
                     errors++;
                 }
-                final boolean fatal = error != null && (error.contains("HTTP 401") || error.contains("HTTP 403")
-                        || error.contains("没有 Azure Key"));
+                final boolean fatal = msg.contains("HTTP 401") || msg.contains("HTTP 403")
+                        || msg.contains("HTTP 404") || msg.contains("没有 Azure Key");
                 main.post(() -> {
                     synchronized (lock) {
                         if (fatal || errors >= 3) {
