@@ -979,8 +979,10 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     fallbackSystem = true;
                     cloudRetryAt = System.currentTimeMillis() + 60000;
                     if (index == i) {
+                        String detail = msg == null ? "" : msg.replace('\n', ' ').trim();
+                        if (detail.length() > 160) detail = detail.substring(0, 160);
                         error = (google ? "Google" : "Azure")
-                                + " 暂时不可用，已改用系统语音，稍后重试";
+                                + " 暂时不可用（" + detail + "），已改用系统语音，稍后重试";
                     }
                 }
                 main.post(this::maybePlay);
