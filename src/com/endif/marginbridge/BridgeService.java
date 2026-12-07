@@ -78,6 +78,11 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private final List<String> azKeyRegions = new ArrayList<>();
     private final List<Integer> keyChars = new ArrayList<>();
     private int keyIndex = -1;
+    private String googleKey = "";
+    private String googleVoice = "cmn-CN-Chirp3-HD-Aoede";
+    private int googleChars = 0;
+    private boolean fallbackSystem = false;
+    private long cloudRetryAt = 0;
     private String azRegion = "eastasia";
     private String azVoice = "zh-CN-XiaoxiaoNeural";
     private float rate = 1f;
@@ -310,6 +315,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     + ",\"keyIndex\":" + keyIndex
                     + ",\"keyCount\":" + azKeys.size()
                     + ",\"keyChars\":" + keyCharsJson()
+                    + ",\"googleChars\":" + googleChars
+                    + ",\"engine\":" + HttpBridge.json(mode)
+                    + ",\"fallback\":" + fallbackSystem
                     + ",\"usageMonth\":" + HttpBridge.json(monthKey())
                     + ",\"usageChars\":" + usageCharsJson()
                     + ",\"error\":" + HttpBridge.json(error) + "}";
@@ -356,11 +364,11 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         try {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             String month = monthKey();
-            int i = idx == 1 ? 1 : 0;
+            int i = idx >= 2 ? 2 : (idx == 1 ? 1 : 0);
             int cur;
             if (!month.equals(p.getString("usageMonth", ""))) {
                 p.edit().putString("usageMonth", month)
-                        .putInt("usage0", 0).putInt("usage1", 0).commit();
+                        .putInt("usage0", 0).putInt("usage1", 0).putInt("usage2", 0).commit();
                 cur = 0;
             } else {
                 cur = p.getInt("usage" + i, 0);
@@ -373,10 +381,11 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private String usageCharsJson() {
         try {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            if (!monthKey().equals(p.getString("usageMonth", ""))) return "[0,0]";
-            return "[" + p.getInt("usage0", 0) + "," + p.getInt("usage1", 0) + "]";
+            if (!monthKey().equals(p.getString("usageMonth", ""))) return "[0,0,0]";
+            return "[" + p.getInt("usage0", 0) + "," + p.getInt("usage1", 0)
+                    + "," + p.getInt("usage2", 0) + "]";
         } catch (Exception e) {
-            return "[0,0]";
+            return "[0,0,0]";
         }
     }
 
@@ -428,6 +437,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         final List<String> keyList = new ArrayList<>(keyMap.keySet());
         final List<String> regionList = new ArrayList<>(keyMap.values());
         final String voice = az == null ? "zh-CN-XiaoxiaoNeural" : az.optString("voice", "zh-CN-XiaoxiaoNeural");
+        final JSONObject g = o.optJSONObject("google");
+        final String gKey = g == null ? "" : g.optString("key", "");
+        final String gVoice = g == null ? "cmn-CN-Chirp3-HD-Aoede" : g.optString("voice", "cmn-CN-Chirp3-HD-Aoede");
         final float r = (float) o.optDouble("rate", 1.0);
         final int start = o.optInt("start", 0);
         final long stop = o.optLong("stopAt", 0);
@@ -437,19 +449,25 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 vaultPath = vault;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("vaultPath", vault).apply();
             }
-            doPlay(list, m, title, marks, keyList, regionList, voice, r, start, stop);
+            doPlay(list, m, title, marks, keyList, regionList, voice, gKey, gVoice, r, start, stop);
         });
         return "{\"ok\":true,\"total\":" + list.size() + "}";
     }
 
     private void doPlay(List<String> list, String m, String title, JSONArray marks,
-                        List<String> keys, List<String> regions, String voice, float r, int start, long stop) {
+                        List<String> keys, List<String> regions, String voice,
+                        String gKey, String gVoice, float r, int start, long stop) {
         synchronized (lock) {
             stopInternal();
             mode = m;
             bookTitle = title == null ? "" : title;
             markAt.clear();
             markChapter.clear();
+            googleKey = gKey == null ? "" : gKey.trim();
+            googleVoice = (gVoice == null || gVoice.trim().isEmpty()) ? "cmn-CN-Chirp3-HD-Aoede" : gVoice.trim();
+            googleChars = 0;
+            fallbackSystem = false;
+            cloudRetryAt = 0;
             if (marks != null) {
                 for (int i = 0; i < marks.length(); i++) {
                     JSONObject mark = marks.optJSONObject(i);
@@ -670,10 +688,21 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 return;
             }
             if ("system".equals(mode)) {
+                ensureTts();
                 if (ttsReady) speakSystem();
                 return;
             }
             if (player != null) return;
+            if (fallbackSystem) {
+                if (System.currentTimeMillis() < cloudRetryAt) {
+                    ensureTts();
+                    if (ttsReady) speakSystem();
+                    return;
+                }
+                // Retry the cloud engine from the current sentence.
+                fallbackSystem = false;
+                cloudRetryAt = 0;
+            }
             File f = prepared.get(index);
             if (f == null) {
                 requestSynth(index);
@@ -823,10 +852,13 @@ public class BridgeService extends Service implements HttpBridge.Routes {
 
     private void requestSynth(final int i) {
         final int myGen;
+        final boolean google;
         synchronized (lock) {
+            if (fallbackSystem) return;
             if (i < 0 || i >= sentences.size() || prepared.containsKey(i) || pending.contains(i)) return;
             pending.add(i);
             myGen = gen;
+            google = "google".equals(mode);
         }
         final String text;
         synchronized (lock) {
@@ -834,33 +866,47 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
         synth.submit(() -> {
             try {
-                // 429 = Azure throttling (free tier caps requests per minute);
-                // 5xx and timeouts are transient too. Wait and retry instead of
-                // skipping the sentence — a single 429 used to end playback.
-                // With two keys the request switches to the other one as soon
-                // as one starts throttling or runs out of quota.
                 byte[] bytes = null;
                 Exception last = null;
                 int usedIdx = -1;
-                for (int attempt = 0; attempt < 6; attempt++) {
+                final int attempts = google ? 3 : 6;
+                for (int attempt = 0; attempt < attempts; attempt++) {
                     synchronized (lock) {
                         if (myGen != gen) return;
+                        if (fallbackSystem) { pending.remove(i); return; }
+                    }
+                    if (google) {
+                        usedIdx = 2;
+                        try {
+                            bytes = GoogleTts.synthesize(text, googleKey, googleVoice);
+                            last = null;
+                            break;
+                        } catch (Exception e) {
+                            last = e;
+                            int code = (e instanceof GoogleTts.HttpError)
+                                    ? ((GoogleTts.HttpError) e).code : -1;
+                            boolean retryable = code == 429 || code == 408 || code == 500
+                                    || code == 502 || code == 503 || code == 504 || code < 0;
+                            if (!retryable || attempt >= attempts - 1) break;
+                            long wait = (e instanceof GoogleTts.HttpError)
+                                    ? ((GoogleTts.HttpError) e).retryAfterMs : 0;
+                            if (wait <= 0) wait = 1000L * (1L << Math.min(attempt, 3));
+                            wait = Math.min(8000, Math.max(600, wait));
+                            try {
+                                Thread.sleep(wait);
+                            } catch (InterruptedException ie) {
+                                Thread.currentThread().interrupt();
+                                break;
+                            }
+                        }
+                        continue;
                     }
                     int kIdx = pickKeyIndex();
                     if (kIdx < 0) {
-                        // Every key is cooling down; wait for the soonest one.
-                        long wait = keyWaitMs();
-                        if (attempt >= 5 || wait <= 0) {
-                            last = new java.io.IOException("所有 Azure Key 都暂时不可用（限流/额度用尽）");
-                            break;
-                        }
-                        try {
-                            Thread.sleep(Math.min(4000, Math.max(400, wait)));
-                        } catch (InterruptedException ie) {
-                            Thread.currentThread().interrupt();
-                            break;
-                        }
-                        continue;
+                        // Every key is cooling down: hand over to the system
+                        // voice now, the retry loop brings the cloud back.
+                        last = new java.io.IOException("所有 Azure Key 都暂时不可用（限流/额度用尽）");
+                        break;
                     }
                     final String key = keyAt(kIdx);
                     final String region = regionAt(kIdx);
@@ -877,11 +923,12 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                             // Another key can take over immediately.
                             if (code == 429 || code == 401 || code == 403) {
                                 if (pickKeyIndex() >= 0) continue;
+                                break;
                             }
                         }
                         boolean retryable = code == 429 || code == 408 || code == 500
                                 || code == 502 || code == 503 || code == 504 || code < 0;
-                        if (!retryable || attempt >= 5) break;
+                        if (!retryable || attempt >= attempts - 1) break;
                         long wait = (e instanceof AzureTts.HttpError)
                                 ? ((AzureTts.HttpError) e).retryAfterMs : 0;
                         if (wait <= 0) wait = 1000L * (1L << Math.min(attempt, 3));
@@ -903,44 +950,31 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     prepared.put(i, f);
                     pending.remove(i);
                     chars += text.length();
-                    if (usedIdx >= 0 && usedIdx < keyChars.size()) {
+                    if (google) {
+                        googleChars += text.length();
+                    } else if (usedIdx >= 0 && usedIdx < keyChars.size()) {
                         keyChars.set(usedIdx, keyChars.get(usedIdx) + text.length());
                     }
                     // A transient failure is over; stop reporting it so the
                     // plugin does not tear the session down on a stale error.
-                    error = "";
+                    if (!fallbackSystem) error = "";
                 }
                 bumpMonthlyUsage(usedIdx, text.length());
                 main.post(this::maybePlay);
             } catch (Exception e) {
                 final String msg = String.valueOf(e.getMessage());
-                final boolean fatal = msg.contains("HTTP 401") || msg.contains("HTTP 403")
-                        || msg.contains("HTTP 404") || msg.contains("没有 Azure Key");
-                final boolean isCurrent;
                 synchronized (lock) {
                     pending.remove(i);
-                    // Prefetch failures stay quiet: playback can still go on.
-                    isCurrent = (index == i);
-                    if (isCurrent) error = msg;
-                }
-                main.post(() -> {
-                    synchronized (lock) {
-                        if (fatal) {
-                            error = msg;
-                            finish();
-                            return;
-                        }
-                        // Never skip a sentence. If the one we are waiting for
-                        // cannot be synthesized, pause right here; pressing
-                        // play retries the same sentence.
-                        if (isCurrent && playing && !paused) {
-                            paused = true;
-                            error = "语音服务暂时不可用，已暂停在本句；恢复后点继续";
-                        }
+                    // Never skip a sentence and never end the session: play
+                    // this one with the OS voice and retry the cloud later.
+                    fallbackSystem = true;
+                    cloudRetryAt = System.currentTimeMillis() + 60000;
+                    if (index == i) {
+                        error = (google ? "Google" : "Azure")
+                                + " 暂时不可用，已改用系统语音，稍后重试";
                     }
-                    updateSessionState();
-                    updateNotification();
-                });
+                }
+                main.post(this::maybePlay);
             }
         });
     }
@@ -948,6 +982,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private void prefetchAhead() {
         int base;
         synchronized (lock) {
+            if (fallbackSystem) return;
             base = index;
         }
         requestSynth(base);
