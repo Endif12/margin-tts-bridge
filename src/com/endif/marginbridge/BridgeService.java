@@ -88,6 +88,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private boolean chapterSound = true;
     private String lastChapter = "";
     private long chapterSoundAt = 0;
+    private long cueUntil = 0;
+    private final Runnable cueTick = this::maybePlay;
     private String azRegion = "eastasia";
     private String azVoice = "zh-CN-XiaoxiaoNeural";
     private float rate = 1f;
@@ -516,6 +518,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             clearCacheFiles();
             index = Math.max(0, Math.min(start, sentences.size() - 1));
             lastChapter = currentChapter();
+            cueUntil = 0;
+            main.removeCallbacks(cueTick);
             playing = true;
             paused = false;
             done = false;
@@ -703,6 +707,20 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 finish();
                 return;
             }
+            // Give the chapter cue a moment of silence before the new text:
+            // the tone starts, then the sentence follows.
+            long cueLeft = cueUntil - System.currentTimeMillis();
+            if (cueLeft > 0) {
+                main.removeCallbacks(cueTick);
+                main.postDelayed(cueTick, cueLeft + 20);
+                return;
+            }
+            if (maybeChapterSound()) {
+                cueUntil = System.currentTimeMillis() + 760;
+                main.removeCallbacks(cueTick);
+                main.postDelayed(cueTick, 780);
+                return;
+            }
             if ("system".equals(mode)) {
                 ensureTts();
                 if (ttsReady) speakSystem();
@@ -726,7 +744,6 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 updateSessionState();
                 return;
             }
-            maybeChapterSound();
             try {
                 final MediaPlayer mp = new MediaPlayer();
                 mp.setAudioAttributes(new AudioAttributes.Builder()
@@ -1016,7 +1033,6 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             if (!playing || paused || done || index >= sentences.size() || tts == null) return;
             final int i = index;
             final int myGen = gen;
-            maybeChapterSound();
             setSystemListener(myGen);
             tts.speak(sentences.get(i), TextToSpeech.QUEUE_FLUSH, null, "b" + i);
             updateSessionState();
@@ -1135,7 +1151,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     void stopPlayback() {
         writePosition(true);
         main.removeCallbacks(posTick);
+        main.removeCallbacks(cueTick);
         synchronized (lock) {
+            cueUntil = 0;
             playing = false;
             paused = false;
             done = false;
@@ -1191,7 +1209,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private void finish() {
         writePosition(true);
         main.removeCallbacks(posTick);
+        main.removeCallbacks(cueTick);
         synchronized (lock) {
+            cueUntil = 0;
             playing = false;
             paused = false;
             done = true;
@@ -1313,20 +1333,21 @@ public class BridgeService extends Service implements HttpBridge.Routes {
 
     // A short system notification tone when playback crosses into a new
     // chapter; the first sentence of a fresh session stays silent.
-    private void maybeChapterSound() {
-        if (!chapterSound) return;
+    private boolean maybeChapterSound() {
+        if (!chapterSound) return false;
         String ch = currentChapter();
-        if (ch == null || ch.isEmpty()) return;
+        if (ch == null || ch.isEmpty()) return false;
         if (lastChapter == null || lastChapter.isEmpty()) {
             lastChapter = ch;
-            return;
+            return false;
         }
-        if (ch.equals(lastChapter)) return;
+        if (ch.equals(lastChapter)) return false;
         lastChapter = ch;
         long now = System.currentTimeMillis();
-        if (now - chapterSoundAt < 1000) return;
+        if (now - chapterSoundAt < 1000) return false;
         chapterSoundAt = now;
         playChapterTone();
+        return true;
     }
 
     private void playChapterTone() {
