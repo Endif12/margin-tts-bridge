@@ -80,6 +80,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private final List<String> azKeyRegions = new ArrayList<>();
     private final List<Integer> keyChars = new ArrayList<>();
     private int keyIndex = -1;
+    // Round-robin cursor: the next synthesis starts with the other key so two
+    // subscriptions share the load instead of the first one doing everything.
+    private int keyCursor = 0;
     private String googleKey = "";
     private String googleVoice = "cmn-CN-Chirp3-HD-Aoede";
     private final int[] googleChars = new int[2];
@@ -863,18 +866,24 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
     }
 
-    // First key that is allowed right now; -1 when every key is cooling down.
+    // First key that is allowed right now, starting from a rotating cursor so
+    // two configured keys share the work roughly 50/50 instead of pinning the
+    // first one. -1 when every key is cooling down.
     private int pickKeyIndex() {
         synchronized (lock) {
             if (azKeys.isEmpty()) return (azKey == null || azKey.isEmpty()) ? -1 : 0;
             long now = System.currentTimeMillis();
+            int n = azKeys.size();
+            int start = ((keyCursor % n) + n) % n;
             long soonest = Long.MAX_VALUE;
-            int soonestIdx = 0;
-            for (int i = 0; i < azKeys.size(); i++) {
+            int soonestIdx = start;
+            for (int step = 0; step < n; step++) {
+                int i = (start + step) % n;
                 String k = azKeys.get(i);
                 long until = keyCoolUntil(k);
                 if (until <= now) {
                     keyIndex = i;
+                    keyCursor = (i + 1) % n;
                     return i;
                 }
                 if (until < soonest) {
@@ -884,6 +893,18 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             }
             keyIndex = soonestIdx;
             return -1;
+        }
+    }
+
+    // Peek: is any key usable right now? Never moves the round-robin cursor.
+    private boolean anyKeyReady() {
+        synchronized (lock) {
+            if (azKeys.isEmpty()) return azKey != null && !azKey.isEmpty();
+            long now = System.currentTimeMillis();
+            for (String k : azKeys) {
+                if (keyCoolUntil(k) <= now) return true;
+            }
+            return false;
         }
     }
 
@@ -994,7 +1015,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                             markKeyFailure(key, (AzureTts.HttpError) e);
                             // Another key can take over immediately.
                             if (code == 429 || code == 401 || code == 403) {
-                                if (pickKeyIndex() >= 0) continue;
+                                if (anyKeyReady()) continue;
                                 break;
                             }
                         }
