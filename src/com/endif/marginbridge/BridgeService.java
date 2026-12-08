@@ -127,19 +127,57 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         @Override
         public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
             if (removed == null) return;
+            boolean externalRemoved = false;
             for (AudioDeviceInfo d : removed) {
-                int t = d.getType();
-                if (t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
-                        || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                        || t == AudioDeviceInfo.TYPE_WIRED_HEADSET
-                        || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
-                        || t == AudioDeviceInfo.TYPE_USB_HEADSET) {
-                    main.post(BridgeService.this::pause);
-                    return;
+                if (isExternalOutput(d.getType())) {
+                    externalRemoved = true;
+                    break;
                 }
             }
+            if (!externalRemoved) return;
+            // Do not pause when another external output is still connected
+            // (e.g. unplugging CarPlay USB while Bluetooth remains).
+            boolean externalLeft = false;
+            try {
+                if (audio != null) {
+                    for (AudioDeviceInfo d : audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                        if (isExternalOutput(d.getType())) {
+                            externalLeft = true;
+                            break;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            if (!externalLeft) main.post(BridgeService.this::pause);
         }
     };
+
+    // Car audio can show up as USB_DEVICE / USB_ACCESSORY / DOCK rather than
+    // USB_HEADSET, and some phones expose BLE speakers; treat them all as
+    // external outputs that must pause when they go away.
+    private static boolean isExternalOutput(int t) {
+        switch (t) {
+            case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+            case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+            case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+            case AudioDeviceInfo.TYPE_USB_HEADSET:
+            case AudioDeviceInfo.TYPE_USB_DEVICE:
+            case AudioDeviceInfo.TYPE_USB_ACCESSORY:
+            case AudioDeviceInfo.TYPE_DOCK:
+            case AudioDeviceInfo.TYPE_HDMI:
+            case AudioDeviceInfo.TYPE_HDMI_ARC:
+            case AudioDeviceInfo.TYPE_LINE_ANALOG:
+            case AudioDeviceInfo.TYPE_AUX_LINE:
+            case AudioDeviceInfo.TYPE_HEARING_AID:
+            case 26: // TYPE_BLE_HEADSET (API 31)
+            case 27: // TYPE_BLE_SPEAKER (API 31)
+                return true;
+            default:
+                return false;
+        }
+    }
     // Standby for half an hour with nothing playing: leave the notification
     // bar too (a foreground service must stop to drop its notification).
     private final Runnable idleStop = () -> {
