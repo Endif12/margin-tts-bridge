@@ -94,6 +94,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private final List<Integer> unitOffset = new ArrayList<>();
     private boolean fallbackSystem = false;
     private long cloudRetryAt = 0;
+    private volatile int cloudRetryStep = 0;
+    private boolean systemSpeaking = false;
     private boolean chapterSound = true;
     private String lastChapter = "";
     private long chapterSoundAt = 0;
@@ -317,6 +319,39 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         if (delay < 1000) delay = 60000;
         main.postDelayed(this.countdownTick, delay);
     };
+
+    // Independent cloud retry: sentence boundaries alone could leave the OS
+    // voice in charge for a long time, so a timer probes the cloud engine
+    // even while a system utterance is still speaking.
+    private final Runnable cloudRetry = () -> {
+        boolean tryNow;
+        synchronized (lock) {
+            tryNow = fallbackSystem && playing && !done && !paused;
+            if (tryNow) {
+                fallbackSystem = false;
+                cloudRetryAt = 0;
+            }
+        }
+        if (!tryNow) {
+            synchronized (lock) {
+                if (fallbackSystem && playing && !paused) main.postDelayed(this.cloudRetry, 30000);
+            }
+            return;
+        }
+        int i;
+        synchronized (lock) { i = index; }
+        if (i < sentences.size()) requestSynth(i);
+        main.post(this::maybePlay);
+    };
+
+    private void scheduleCloudRetry() {
+        long[] ladder = {15000L, 30000L, 60000L, 120000L, 300000L};
+        int step = Math.min(Math.max(0, cloudRetryStep), ladder.length - 1);
+        cloudRetryAt = System.currentTimeMillis() + ladder[step];
+        cloudRetryStep = Math.min(cloudRetryStep + 1, ladder.length);
+        main.removeCallbacks(cloudRetry);
+        main.postDelayed(cloudRetry, ladder[step]);
+    }
 
     private MediaPlayer player;
     private TextToSpeech tts;
@@ -679,6 +714,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             googleChars[1] = 0;
             fallbackSystem = false;
             cloudRetryAt = 0;
+            cloudRetryStep = 0;
+            systemSpeaking = false;
+            main.removeCallbacks(cloudRetry);
             if (marks != null) {
                 for (int i = 0; i < marks.length(); i++) {
                     JSONObject mark = marks.optJSONObject(i);
@@ -965,6 +1003,15 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 updateSessionState();
                 return;
             }
+            // Cloud audio is ready: cut the OS voice instead of letting both
+            // engines talk at once.
+            if (systemSpeaking) {
+                try {
+                    if (tts != null) tts.stop();
+                } catch (Exception ignored) {
+                }
+                systemSpeaking = false;
+            }
             try {
                 final MediaPlayer mp = new MediaPlayer();
                 mp.setAudioAttributes(new AudioAttributes.Builder()
@@ -1233,6 +1280,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     // A transient failure is over; stop reporting it so the
                     // plugin does not tear the session down on a stale error.
                     if (!fallbackSystem) error = "";
+                    cloudRetryStep = 0;
                 }
                 bumpMonthlyUsage(usedIdx, text.length());
                 main.post(this::maybePlay);
@@ -1243,7 +1291,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     // Never skip a sentence and never end the session: play
                     // this one with the OS voice and retry the cloud later.
                     fallbackSystem = true;
-                    cloudRetryAt = System.currentTimeMillis() + 60000;
+                    cloudRetryAt = System.currentTimeMillis() + 15000;
+                    main.post(this::scheduleCloudRetry);
                     if (index == i) {
                         String detail = msg == null ? "" : msg.replace('\n', ' ').trim();
                         if (detail.length() > 160) detail = detail.substring(0, 160);
@@ -1273,6 +1322,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             final int i = index;
             final int myGen = gen;
             setSystemListener(myGen);
+            systemSpeaking = true;
             tts.speak(sentences.get(i), TextToSpeech.QUEUE_FLUSH, null, "b" + i);
             updateSessionState();
         }
@@ -1289,6 +1339,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             public void onDone(String id) {
                 main.post(() -> {
                     synchronized (lock) {
+                        systemSpeaking = false;
                         if (myGen != gen || paused || !playing || done) return;
                         if (index < sentences.size()) index++;
                         if (index >= sentences.size()) {
@@ -1304,6 +1355,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             public void onError(String id) {
                 main.post(() -> {
                     synchronized (lock) {
+                        systemSpeaking = false;
                         if (myGen != gen) return;
                         error = "系统语音合成失败";
                         errors++;
@@ -1366,6 +1418,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     tts.stop();
                 } catch (Exception ignored) {
                 }
+                systemSpeaking = false;
             }
         }
         updateSessionState();
@@ -1431,7 +1484,12 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             autoStopAt = 0;
             autoStopHours = 0;
             pausedAt = 0;
+            fallbackSystem = false;
+            cloudRetryAt = 0;
+            cloudRetryStep = 0;
+            systemSpeaking = false;
         }
+        main.removeCallbacks(cloudRetry);
         main.removeCallbacks(sleepStop);
         main.removeCallbacks(countdownTick);
         abandonFocus();
@@ -1484,7 +1542,12 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             stopAt = 0;
             autoStopAt = 0;
             autoStopHours = 0;
+            fallbackSystem = false;
+            cloudRetryAt = 0;
+            cloudRetryStep = 0;
+            systemSpeaking = false;
         }
+        main.removeCallbacks(cloudRetry);
         main.removeCallbacks(sleepStop);
         main.removeCallbacks(countdownTick);
         abandonFocus();
