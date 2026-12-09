@@ -341,6 +341,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         int i;
         synchronized (lock) { i = index; }
         if (i < sentences.size()) requestSynth(i);
+        prefetchAhead();
         main.post(this::maybePlay);
     };
 
@@ -1003,14 +1004,13 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 updateSessionState();
                 return;
             }
-            // Cloud audio is ready: cut the OS voice instead of letting both
-            // engines talk at once.
+            // Cloud audio is ready but the OS voice is still reading this
+            // sentence. Let it finish; the next sentence starts in the cloud
+            // voice, so nothing is spoken twice.
             if (systemSpeaking) {
-                try {
-                    if (tts != null) tts.stop();
-                } catch (Exception ignored) {
-                }
-                systemSpeaking = false;
+                File stale = prepared.remove(index);
+                if (stale != null) stale.delete();
+                return;
             }
             try {
                 final MediaPlayer mp = new MediaPlayer();
