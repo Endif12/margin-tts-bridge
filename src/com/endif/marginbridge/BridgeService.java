@@ -100,8 +100,6 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private static final long CUE_GAP_MS = 1000;
     // Length of the generated two-note chime (300+300 notes, 70 gap).
     private static final long TONE_MS = 670;
-    // Wall-clock end of the chime, set when the AudioTrack actually starts.
-    private volatile long toneEndsAt = 0;
     private final Runnable cueTick = this::maybePlay;
     private String azRegion = "eastasia";
     private String azVoice = "zh-CN-XiaoxiaoNeural";
@@ -783,15 +781,14 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 return;
             }
             if (maybeChapterSound()) {
-                // Chime, then a full second of silence. The deadline is taken
-                // from the moment the tone actually ends (audio start + tone
-                // length), so the gap stays 1s no matter the playback speed
-                // or how long the AudioTrack took to spin up.
-                long end = toneEndsAt;
-                if (end <= 0) end = System.currentTimeMillis() + TONE_MS + 80;
-                cueUntil = end + CUE_GAP_MS;
+                // Chime (670ms), then a full second of silence before the new
+                // chapter's first sentence. A plain wall-clock wait: playback
+                // speed never shortens it, and a stale timestamp from the
+                // previous chapter can't make the speech overlap the tone.
+                long now = System.currentTimeMillis();
+                cueUntil = now + TONE_MS + 80 + CUE_GAP_MS;
                 main.removeCallbacks(cueTick);
-                main.postDelayed(cueTick, Math.max(60, cueUntil - System.currentTimeMillis()));
+                main.postDelayed(cueTick, TONE_MS + 100 + CUE_GAP_MS);
                 return;
             }
             if ("system".equals(mode)) {
@@ -1484,9 +1481,6 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                         .setTransferMode(AudioTrack.MODE_STATIC)
                         .build();
                 track.write(buf, 0, buf.length);
-                // Wall-clock end of the chime: the silence after it is measured
-                // from here, never from a fixed estimate.
-                toneEndsAt = System.currentTimeMillis() + Math.max(TONE_MS, samples * 1000L / sr);
                 track.play();
                 Thread.sleep(900);
             } catch (Exception ignored) {
