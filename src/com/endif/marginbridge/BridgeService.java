@@ -92,6 +92,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private String lastChapter = "";
     private long chapterSoundAt = 0;
     private long cueUntil = 0;
+    // Extra silence after the chapter chime before the next chapter's speech.
+    private static final long CUE_GAP_MS = 1000;
     private final Runnable cueTick = this::maybePlay;
     private String azRegion = "eastasia";
     private String azVoice = "zh-CN-XiaoxiaoNeural";
@@ -757,9 +759,11 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 return;
             }
             if (maybeChapterSound()) {
-                cueUntil = System.currentTimeMillis() + 760;
+                // Chime (≈0.74s), then a full second of silence before the new
+                // chapter's first sentence, so the tone never runs into speech.
+                cueUntil = System.currentTimeMillis() + 760 + CUE_GAP_MS;
                 main.removeCallbacks(cueTick);
-                main.postDelayed(cueTick, 780);
+                main.postDelayed(cueTick, 780 + CUE_GAP_MS);
                 return;
             }
             if ("system".equals(mode)) {
