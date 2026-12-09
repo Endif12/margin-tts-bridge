@@ -14,6 +14,7 @@ import android.content.SharedPreferences;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
@@ -26,6 +27,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.hardware.usb.UsbManager;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 
@@ -132,20 +134,39 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             }
         }
     };
+    // Android Auto / wired car audio: unplugging the cable kills the audio
+    // path even when a Bluetooth link happens to stay up (some units keep BT
+    // connected while shutting down). Any wired output going away pauses.
+    private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String a = intent == null ? null : intent.getAction();
+            if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(a)
+                    || UsbManager.ACTION_USB_ACCESSORY_DETACHED.equals(a)) {
+                main.post(() -> pause(false));
+            }
+        }
+    };
     // Some ROMs do not send ACTION_AUDIO_BECOMING_NOISY for Bluetooth case /
     // disconnect; the device callback catches the removed output directly.
     private final AudioDeviceCallback deviceCallback = new AudioDeviceCallback() {
         @Override
         public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
             if (removed == null) return;
-            boolean externalRemoved = false;
+            boolean wiredRemoved = false;
+            boolean wirelessRemoved = false;
             for (AudioDeviceInfo d : removed) {
-                if (isExternalOutput(d.getType())) {
-                    externalRemoved = true;
-                    break;
-                }
+                int t = d.getType();
+                if (isWiredOutput(t)) wiredRemoved = true;
+                else if (isExternalOutput(t)) wirelessRemoved = true;
             }
-            if (!externalRemoved) return;
+            // Wired/USB removal is physical: pause even if Bluetooth still
+            // reports connected, because the audio route is gone.
+            if (wiredRemoved) {
+                main.post(BridgeService.this::pause);
+                return;
+            }
+            if (!wirelessRemoved) return;
             // Do not pause when another external output is still connected
             // (e.g. unplugging CarPlay USB while Bluetooth remains).
             boolean externalLeft = false;
@@ -163,6 +184,24 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             if (!externalLeft) main.post(BridgeService.this::pause);
         }
     };
+
+    private static boolean isWiredOutput(int t) {
+        switch (t) {
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+            case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+            case AudioDeviceInfo.TYPE_USB_HEADSET:
+            case AudioDeviceInfo.TYPE_USB_DEVICE:
+            case AudioDeviceInfo.TYPE_USB_ACCESSORY:
+            case AudioDeviceInfo.TYPE_DOCK:
+            case AudioDeviceInfo.TYPE_HDMI:
+            case AudioDeviceInfo.TYPE_HDMI_ARC:
+            case AudioDeviceInfo.TYPE_LINE_ANALOG:
+            case AudioDeviceInfo.TYPE_AUX_LINE:
+                return true;
+            default:
+                return false;
+        }
+    }
 
     // Car audio can show up as USB_DEVICE / USB_ACCESSORY / DOCK rather than
     // USB_HEADSET, and some phones expose BLE speakers; treat them all as
@@ -256,6 +295,44 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private HttpBridge bridge;
     private PowerManager.WakeLock wakeLock;
     private AudioManager audio;
+    private AudioFocusRequest focusRequest;
+    private boolean focusHeld = false;
+    // Set when a *transient* focus loss (traffic announcement, navigation
+    // prompt, call) paused us, so playback can pick up again afterwards.
+    private boolean resumeAfterFocus = false;
+    private final AudioManager.OnAudioFocusChangeListener focusListener = change -> {
+        switch (change) {
+            case AudioManager.AUDIOFOCUS_LOSS:
+                synchronized (lock) {
+                    focusHeld = false;
+                    resumeAfterFocus = false;
+                }
+                main.post(() -> pause(false));
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                // Car head units duck or mute for traffic announcements; a
+                // ducked TTS voice is unintelligible and silently advancing
+                // through the book is worse, so pause instead.
+                synchronized (lock) {
+                    focusHeld = false;
+                    if (playing && !paused) resumeAfterFocus = true;
+                }
+                main.post(() -> pause(true));
+                break;
+            case AudioManager.AUDIOFOCUS_GAIN:
+                boolean again;
+                synchronized (lock) {
+                    focusHeld = true;
+                    again = resumeAfterFocus;
+                    resumeAfterFocus = false;
+                }
+                if (again) main.post(this::resume);
+                break;
+            default:
+                break;
+        }
+    };
     private AlarmManager alarm;
     private PendingIntent idleAlarm;
     private static BridgeService current;
@@ -307,6 +384,17 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         } catch (Exception ignored) {
         }
         try {
+            IntentFilter usb = new IntentFilter();
+            usb.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+            usb.addAction(UsbManager.ACTION_USB_ACCESSORY_DETACHED);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(usbReceiver, usb, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(usbReceiver, usb);
+            }
+        } catch (Exception ignored) {
+        }
+        try {
             if (audio != null) audio.registerAudioDeviceCallback(deviceCallback, main);
         } catch (Exception ignored) {
         }
@@ -336,6 +424,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         destroyed = true;
         if (current == this) current = null;
         try { unregisterReceiver(noisyReceiver); } catch (Exception ignored) { }
+        try { unregisterReceiver(usbReceiver); } catch (Exception ignored) { }
         try { if (audio != null) audio.unregisterAudioDeviceCallback(deviceCallback); } catch (Exception ignored) { }
         stopPlayback();
         cancelIdleStop();
@@ -622,6 +711,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             }
         }
         startCountdownTick();
+        requestFocus();
         maybePlay();
         updateMetadata();
         updateNotification();
@@ -1220,10 +1310,17 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     // ---------- transport ----------
 
     void pause() {
+        pause(false);
+    }
+
+    // fromFocus: paused by an audio focus loss (traffic/call), keep the
+    // resume-on-gain flag. A user/noise pause clears it.
+    private void pause(boolean fromFocus) {
         synchronized (lock) {
             if (!playing || paused) return;
             paused = true;
             pausedAt = System.currentTimeMillis();
+            if (!fromFocus) resumeAfterFocus = false;
             if (player != null) {
                 try {
                     player.pause();
@@ -1245,6 +1342,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     void resume() {
         boolean started = false;
         boolean rearm = false;
+        requestFocus();
         synchronized (lock) {
             if (!playing || !paused) return;
             paused = false;
@@ -1302,6 +1400,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
         main.removeCallbacks(sleepStop);
         main.removeCallbacks(countdownTick);
+        abandonFocus();
         updateSessionState();
         updateNotification();
         scheduleIdleStop();
@@ -1349,9 +1448,12 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             gen++;
             stopInternal();
             stopAt = 0;
+            autoStopAt = 0;
+            autoStopHours = 0;
         }
         main.removeCallbacks(sleepStop);
         main.removeCallbacks(countdownTick);
+        abandonFocus();
         updateSessionState();
         updateNotification();
         scheduleIdleStop();
@@ -1440,16 +1542,56 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         session.setPlaybackState(b.build());
         if (state == PlaybackState.STATE_PLAYING) {
             if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire(6 * 60 * 60 * 1000L);
-            try {
-                audio.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
-            } catch (Exception ignored) {
-            }
         } else {
             if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
-            try {
-                audio.abandonAudioFocus(null);
-            } catch (Exception ignored) {
+        }
+    }
+
+    // Keep audio focus while paused (so a transient loss can hand it back),
+    // but ask for it again whenever playback starts.
+    private void requestFocus() {
+        if (audio == null) return;
+        try {
+            synchronized (lock) { if (focusHeld) return; }
+            int result;
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (focusRequest == null) {
+                    focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                            .setAudioAttributes(new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                    .build())
+                            .setWillPauseWhenDucked(true)
+                            .setOnAudioFocusChangeListener(focusListener, main)
+                            .build();
+                }
+                result = audio.requestAudioFocus(focusRequest);
+            } else {
+                result = audio.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN);
             }
+            synchronized (lock) {
+                focusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+                if (!focusHeld) resumeAfterFocus = false;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void abandonFocus() {
+        try {
+            if (audio != null) {
+                if (Build.VERSION.SDK_INT >= 26 && focusRequest != null) {
+                    audio.abandonAudioFocusRequest(focusRequest);
+                } else {
+                    audio.abandonAudioFocus(focusListener);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        synchronized (lock) {
+            focusHeld = false;
+            resumeAfterFocus = false;
         }
     }
 
