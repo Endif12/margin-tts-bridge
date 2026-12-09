@@ -121,6 +121,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         boolean run;
         synchronized (lock) { run = playing && !paused; }
         if (!run) return;
+        scanUsbAudio();
         writePosition(false);
         main.postDelayed(this.posTick, 15000);
     };
@@ -143,13 +144,23 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             String a = intent == null ? null : intent.getAction();
             if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(a)
                     || UsbManager.ACTION_USB_ACCESSORY_DETACHED.equals(a)) {
-                main.post(() -> pause(false));
+                // Only a real USB audio path (car head unit, USB DAC) should
+                // pause. A charging cable or a data-only tether never shows up
+                // as an output, so its detach leaves playback alone.
+                if (System.currentTimeMillis() - lastUsbAudioAt < 120000) {
+                    main.post(() -> pause(false));
+                }
             }
         }
     };
     // Some ROMs do not send ACTION_AUDIO_BECOMING_NOISY for Bluetooth case /
     // disconnect; the device callback catches the removed output directly.
     private final AudioDeviceCallback deviceCallback = new AudioDeviceCallback() {
+        @Override
+        public void onAudioDevicesAdded(AudioDeviceInfo[] added) {
+            scanUsbAudio();
+        }
+
         @Override
         public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
             if (removed == null) return;
@@ -184,6 +195,25 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             if (!externalLeft) main.post(BridgeService.this::pause);
         }
     };
+
+    // Remember whether the media stream currently has a USB audio output. Used
+    // to decide if a USB detach really killed the sound (car head unit) or was
+    // just a charging/data cable that never carried audio.
+    private void scanUsbAudio() {
+        if (audio == null) return;
+        try {
+            for (AudioDeviceInfo d : audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                int t = d.getType();
+                if (t == AudioDeviceInfo.TYPE_USB_HEADSET
+                        || t == AudioDeviceInfo.TYPE_USB_DEVICE
+                        || t == AudioDeviceInfo.TYPE_USB_ACCESSORY) {
+                    lastUsbAudioAt = System.currentTimeMillis();
+                    return;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
 
     private static boolean isWiredOutput(int t) {
         switch (t) {
@@ -297,6 +327,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private AudioManager audio;
     private AudioFocusRequest focusRequest;
     private boolean focusHeld = false;
+    // Last time a USB audio output existed. A plain charging cable never
+    // creates one, so USB data detach events from charging stay harmless.
+    private volatile long lastUsbAudioAt = 0;
     // Set when a *transient* focus loss (traffic announcement, navigation
     // prompt, call) paused us, so playback can pick up again afterwards.
     private boolean resumeAfterFocus = false;
@@ -712,6 +745,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
         startCountdownTick();
         requestFocus();
+        scanUsbAudio();
         maybePlay();
         updateMetadata();
         updateNotification();
