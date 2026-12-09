@@ -97,7 +97,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private long chapterSoundAt = 0;
     private long cueUntil = 0;
     // Extra silence after the chapter chime before the next chapter's speech.
-    private static final long CUE_GAP_MS = 1000;
+    private static final long CUE_GAP_MS = 2000;
     // Length of the generated two-note chime (300+300 notes, 70 gap).
     private static final long TONE_MS = 670;
     private final Runnable cueTick = this::maybePlay;
