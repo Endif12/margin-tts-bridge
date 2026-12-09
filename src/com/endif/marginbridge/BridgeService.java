@@ -209,13 +209,31 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     };
     // Epoch ms from the plugin's bedtime timer; 0 disables it.
     private volatile long stopAt = 0;
+    // Per-session safety limit: every playback start (or resume after a long
+    // pause) arms this, silently. It stops with its own cue and never shows a
+    // countdown in the notification.
+    private volatile long autoStopAt = 0;
+    private volatile float autoStopHours = 0;
+    private long pausedAt = 0;
+    private static final long AUTO_RESUME_GAP_MS = 10 * 60 * 1000L;
     private final Runnable sleepStop = () -> {
-        boolean fire;
+        boolean fire = false;
+        boolean auto = false;
         synchronized (lock) {
-            fire = stopAt > 0 && System.currentTimeMillis() >= stopAt && (playing || paused);
-            stopAt = 0;
+            long now = System.currentTimeMillis();
+            if (stopAt > 0 && now >= stopAt) {
+                fire = true;
+                stopAt = 0;
+            }
+            if (autoStopAt > 0 && now >= autoStopAt) {
+                fire = true;
+                auto = true;
+                autoStopAt = 0;
+            }
         }
-        if (fire) stopPlayback();
+        if (!fire) return;
+        if (auto) playLimitTone();
+        stopPlayback();
     };
     // Refresh the notification when the whole-minute remaining count changes;
     // SystemUI cannot count down text itself without per-second updates.
@@ -507,6 +525,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         final float r = (float) o.optDouble("rate", 1.0);
         final int start = o.optInt("start", 0);
         final long stop = o.optLong("stopAt", 0);
+        final long autoStop = o.optLong("autoStopAt", 0);
+        final double autoHours = o.optDouble("autoStopHours", 0);
         final boolean chapterSoundOn = o.optBoolean("chapterSound", true);
         final String vault = o.optString("vaultPath", "");
         final JSONArray meta = o.optJSONArray("unitsMeta");
@@ -515,7 +535,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 vaultPath = vault;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("vaultPath", vault).apply();
             }
-            doPlay(list, meta, m, title, marks, keyList, regionList, voice, gKey, gVoice, r, start, stop, chapterSoundOn);
+            doPlay(list, meta, m, title, marks, keyList, regionList, voice, gKey, gVoice, r, start, stop, autoStop, autoHours, chapterSoundOn);
         });
         return "{\"ok\":true,\"total\":" + list.size() + "}";
     }
@@ -523,7 +543,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private void doPlay(List<String> list, JSONArray meta, String m, String title, JSONArray marks,
                         List<String> keys, List<String> regions, String voice,
                         String gKey, String gVoice, float r, int start, long stop,
-                        boolean chapterSoundOn) {
+                        long autoStop, double autoHours, boolean chapterSoundOn) {
         synchronized (lock) {
             stopInternal();
             mode = m;
@@ -587,6 +607,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             chars = 0;
             gen++;
             stopAt = stop > 0 ? stop : 0;
+            autoStopAt = autoStop > 0 ? autoStop : 0;
+            autoStopHours = (float) (autoHours > 0 ? Math.min(24, autoHours) : 0);
+            pausedAt = 0;
         }
         scheduleSleep();
         if ("system".equals(mode)) {
@@ -730,6 +753,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private void scheduleSleep() {
         main.removeCallbacks(sleepStop);
         long at = stopAt;
+        long auto = autoStopAt;
+        if (auto > 0 && (at <= 0 || auto < at)) at = auto;
         if (at <= 0) return;
         long delay = at - System.currentTimeMillis();
         if (delay < 0) delay = 0;
@@ -1198,6 +1223,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         synchronized (lock) {
             if (!playing || paused) return;
             paused = true;
+            pausedAt = System.currentTimeMillis();
             if (player != null) {
                 try {
                     player.pause();
@@ -1218,9 +1244,18 @@ public class BridgeService extends Service implements HttpBridge.Routes {
 
     void resume() {
         boolean started = false;
+        boolean rearm = false;
         synchronized (lock) {
             if (!playing || !paused) return;
             paused = false;
+            long now = System.currentTimeMillis();
+            // A pause longer than ten minutes counts as a new playback
+            // session: restart the automatic safety timer from here.
+            if (autoStopHours > 0 && pausedAt > 0 && now - pausedAt > AUTO_RESUME_GAP_MS) {
+                autoStopAt = now + (long) (autoStopHours * 3600f * 1000f);
+                rearm = true;
+            }
+            pausedAt = 0;
             if (player != null) {
                 try {
                     player.start();
@@ -1230,6 +1265,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 }
             }
         }
+        if (rearm) scheduleSleep();
         if (!started) {
             main.post(this::maybePlay);
             updateSessionState();
@@ -1260,6 +1296,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             pending.clear();
             clearCacheFiles();
             stopAt = 0;
+            autoStopAt = 0;
+            autoStopHours = 0;
+            pausedAt = 0;
         }
         main.removeCallbacks(sleepStop);
         main.removeCallbacks(countdownTick);
@@ -1440,6 +1479,62 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         chapterSoundAt = now;
         playChapterTone();
         return true;
+    }
+
+    // Distinct cue for the per-session safety stop: three falling notes with a
+    // hollow (odd-harmonic) timbre, clearly not the ascending two-note chapter
+    // chime. Plays on the media stream, so silent mode does not mute it.
+    private void playLimitTone() {
+        new Thread(() -> {
+            AudioTrack track = null;
+            try {
+                final int sr = 24000;
+                final double[] notes = {987.77, 783.99, 587.33};
+                final int noteMs = 280;
+                final int gapMs = 90;
+                int samples = (noteMs * notes.length + gapMs * (notes.length - 1)) * sr / 1000;
+                short[] buf = new short[samples];
+                int pos = 0;
+                for (int n = 0; n < notes.length; n++) {
+                    int len = noteMs * sr / 1000;
+                    for (int i = 0; i < len; i++) {
+                        double t = (double) i / sr;
+                        double attack = Math.min(1.0, i / (0.02 * sr));
+                        double release = Math.min(1.0, (len - i) / (0.14 * sr));
+                        double env = attack * release;
+                        double s = Math.sin(2 * Math.PI * notes[n] * t) * 0.30
+                                + Math.sin(2 * Math.PI * notes[n] * 3 * t) * 0.06;
+                        buf[pos++] = (short) (s * env * Short.MAX_VALUE);
+                    }
+                    if (n < notes.length - 1) pos += gapMs * sr / 1000;
+                }
+                track = new AudioTrack.Builder()
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build())
+                        .setAudioFormat(new AudioFormat.Builder()
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(sr)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                .build())
+                        .setBufferSizeInBytes(buf.length * 2)
+                        .setTransferMode(AudioTrack.MODE_STATIC)
+                        .build();
+                track.write(buf, 0, buf.length);
+                track.play();
+                Thread.sleep(1200);
+            } catch (Exception ignored) {
+            } finally {
+                try {
+                    if (track != null) {
+                        track.stop();
+                        track.release();
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }).start();
     }
 
     private void playChapterTone() {

@@ -10,7 +10,7 @@
 
 ## 安装
 
-从本仓库的 [Releases](https://github.com/Endif12/margin-tts-bridge/releases) 下载 `margin-tts-bridge-1.44.apk`，在手机上允许「安装未知来源应用」后安装。没有上架应用商店。
+从本仓库的 [Releases](https://github.com/Endif12/margin-tts-bridge/releases) 下载 `margin-tts-bridge-1.45.apk`，在手机上允许「安装未知来源应用」后安装。没有上架应用商店。
 
 ## 使用
 
