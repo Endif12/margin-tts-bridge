@@ -651,6 +651,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         if (!canWriteVault()) return;
         final String json = "{\"title\":" + HttpBridge.json(title)
                 + ",\"index\":" + idx
+                + ",\"block\":" + block
+                + ",\"offset\":" + offset
                 + ",\"current\":" + HttpBridge.json(current)
                 + ",\"at\":" + now + "}";
         final String base = vaultPath;
