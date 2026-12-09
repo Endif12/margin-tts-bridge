@@ -86,6 +86,10 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private String googleKey = "";
     private String googleVoice = "cmn-CN-Chirp3-HD-Aoede";
     private final int[] googleChars = new int[2];
+    // Block/offset of every sentence, supplied by the plugin so the exact
+    // spot survives a stop even when the sentence text repeats in the book.
+    private final List<Integer> unitBlock = new ArrayList<>();
+    private final List<Integer> unitOffset = new ArrayList<>();
     private boolean fallbackSystem = false;
     private long cloudRetryAt = 0;
     private boolean chapterSound = true;
@@ -94,6 +98,10 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private long cueUntil = 0;
     // Extra silence after the chapter chime before the next chapter's speech.
     private static final long CUE_GAP_MS = 1000;
+    // Length of the generated two-note chime (300+300 notes, 70 gap).
+    private static final long TONE_MS = 670;
+    // Wall-clock end of the chime, set when the AudioTrack actually starts.
+    private volatile long toneEndsAt = 0;
     private final Runnable cueTick = this::maybePlay;
     private String azRegion = "eastasia";
     private String azVoice = "zh-CN-XiaoxiaoNeural";
@@ -384,6 +392,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             return ",\"lastTitle\":" + HttpBridge.json(p.getString("posTitle", ""))
                     + ",\"lastCurrent\":" + HttpBridge.json(cur)
                     + ",\"lastIndex\":" + p.getInt("posIndex", 0)
+                    + ",\"lastBlock\":" + p.getInt("posBlock", -1)
+                    + ",\"lastOffset\":" + p.getInt("posOffset", 0)
                     + ",\"lastAt\":" + p.getLong("posAt", 0);
         } catch (Exception e) {
             return "";
@@ -501,17 +511,18 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         final long stop = o.optLong("stopAt", 0);
         final boolean chapterSoundOn = o.optBoolean("chapterSound", true);
         final String vault = o.optString("vaultPath", "");
+        final JSONArray meta = o.optJSONArray("unitsMeta");
         main.post(() -> {
             if (vault != null && !vault.isEmpty()) {
                 vaultPath = vault;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("vaultPath", vault).apply();
             }
-            doPlay(list, m, title, marks, keyList, regionList, voice, gKey, gVoice, r, start, stop, chapterSoundOn);
+            doPlay(list, meta, m, title, marks, keyList, regionList, voice, gKey, gVoice, r, start, stop, chapterSoundOn);
         });
         return "{\"ok\":true,\"total\":" + list.size() + "}";
     }
 
-    private void doPlay(List<String> list, String m, String title, JSONArray marks,
+    private void doPlay(List<String> list, JSONArray meta, String m, String title, JSONArray marks,
                         List<String> keys, List<String> regions, String voice,
                         String gKey, String gVoice, float r, int start, long stop,
                         boolean chapterSoundOn) {
@@ -556,6 +567,13 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             rate = (r < 0.1f || r > 5f) ? 1f : r;
             sentences.clear();
             sentences.addAll(list);
+            unitBlock.clear();
+            unitOffset.clear();
+            for (int i = 0; i < list.size(); i++) {
+                JSONObject mo = (meta != null && i < meta.length()) ? meta.optJSONObject(i) : null;
+                unitBlock.add(mo == null ? -1 : mo.optInt("b", -1));
+                unitOffset.add(mo == null ? 0 : mo.optInt("o", 0));
+            }
             prepared.clear();
             pending.clear();
             clearCacheFiles();
@@ -608,10 +626,14 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         final String title;
         final String current;
         final int idx;
+        final int block;
+        final int offset;
         synchronized (lock) {
             title = bookTitle;
             idx = index;
             current = currentSentence();
+            block = (idx >= 0 && idx < unitBlock.size()) ? unitBlock.get(idx) : -1;
+            offset = (idx >= 0 && idx < unitOffset.size()) ? unitOffset.get(idx) : 0;
         }
         if (title.isEmpty() || current.isEmpty()) return;
         // Remember the last sentence even when the vault is not writable (no
@@ -622,6 +644,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     .putString("posTitle", title)
                     .putString("posCurrent", current)
                     .putInt("posIndex", idx)
+                    .putInt("posBlock", block)
+                    .putInt("posOffset", offset)
                     .putLong("posAt", now)
                     .commit();
         } catch (Exception ignored) {
@@ -759,11 +783,15 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 return;
             }
             if (maybeChapterSound()) {
-                // Chime (≈0.74s), then a full second of silence before the new
-                // chapter's first sentence, so the tone never runs into speech.
-                cueUntil = System.currentTimeMillis() + 760 + CUE_GAP_MS;
+                // Chime, then a full second of silence. The deadline is taken
+                // from the moment the tone actually ends (audio start + tone
+                // length), so the gap stays 1s no matter the playback speed
+                // or how long the AudioTrack took to spin up.
+                long end = toneEndsAt;
+                if (end <= 0) end = System.currentTimeMillis() + TONE_MS + 80;
+                cueUntil = end + CUE_GAP_MS;
                 main.removeCallbacks(cueTick);
-                main.postDelayed(cueTick, 780 + CUE_GAP_MS);
+                main.postDelayed(cueTick, Math.max(60, cueUntil - System.currentTimeMillis()));
                 return;
             }
             if ("system".equals(mode)) {
@@ -1224,6 +1252,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             stopInternal();
             index = 0;
             sentences.clear();
+            unitBlock.clear();
+            unitOffset.clear();
             bookTitle = "";
             markAt.clear();
             markChapter.clear();
@@ -1454,6 +1484,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                         .setTransferMode(AudioTrack.MODE_STATIC)
                         .build();
                 track.write(buf, 0, buf.length);
+                // Wall-clock end of the chime: the silence after it is measured
+                // from here, never from a fixed estimate.
+                toneEndsAt = System.currentTimeMillis() + Math.max(TONE_MS, samples * 1000L / sr);
                 track.play();
                 Thread.sleep(900);
             } catch (Exception ignored) {
