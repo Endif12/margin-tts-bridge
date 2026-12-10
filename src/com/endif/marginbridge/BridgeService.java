@@ -110,6 +110,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private float rate = 1f;
     private int index = 0;
     private int gen = 0;
+    private long lastSkipAt = 0;
+    private int lastSkipDir = 0;
     private int errors = 0;
     private int chars = 0;
     private boolean playing = false;
@@ -1501,6 +1503,14 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     void skip(int delta) {
         synchronized (lock) {
             if (sentences.isEmpty()) return;
+            // The plugin sends both a media-session intent and an HTTP
+            // fallback for the same tap. They are idempotent for pause/resume
+            // but not for skipping, so drop the duplicate within a short
+            // window or "next" would jump two sentences.
+            long now = System.currentTimeMillis();
+            if (delta == lastSkipDir && now - lastSkipAt < 350) return;
+            lastSkipAt = now;
+            lastSkipDir = delta;
             gen++;
             stopInternal();
             index = Math.max(0, Math.min(sentences.size() - 1, index + delta));
