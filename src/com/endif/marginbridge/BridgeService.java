@@ -946,7 +946,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         main.postDelayed(countdownTick, delay);
     }
 
-    private String timerPrefix() {
+    // Manual sleep countdown as a bare "hh:mm", shown on the subtitle line.
+    private String timerText() {
         long at = stopAt;
         if (at <= 0) return "";
         long left = at - System.currentTimeMillis();
@@ -954,7 +955,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         long mins = (left + 59999) / 60000;
         long hh = mins / 60;
         long mm = mins % 60;
-        return String.format(java.util.Locale.US, "[%02d:%02d] ", hh, mm);
+        return String.format(java.util.Locale.US, "%02d:%02d", hh, mm);
     }
 
     // ---------- playback ----------
@@ -1931,14 +1932,16 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             isPaused = paused;
         }
         String status = isPaused ? "已暂停" : (isPlaying ? "播放中" : "待命");
-        String remain = timerPrefix();
+        String timer = timerText();
         String title = ch.isEmpty() ? (album.isEmpty() ? "Margin Reader 朗读" : album) : ch;
-        if (!remain.isEmpty()) title = remain + title;
+        // While the manual sleep timer runs, the second line is just the
+        // countdown (no state text, no brackets).
+        String second = timer.isEmpty() ? status : timer;
         Bitmap art = coverFor(album);
         try {
             android.media.MediaMetadata.Builder md = new android.media.MediaMetadata.Builder()
                     .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, title)
-                    .putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, status)
+                    .putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, second)
                     .putString(android.media.MediaMetadata.METADATA_KEY_ALBUM, album);
             if (art != null) {
                 md.putBitmap(android.media.MediaMetadata.METADATA_KEY_ART, art);
@@ -1998,10 +2001,11 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             // The cover carries the book title; the text lines show the
             // chapter and the transport state.
             title = !ch.isEmpty() ? ch : (book.isEmpty() ? "朗读桥" : book);
-            text = isPaused ? "已暂停" : (isPlaying ? "播放中" : "待命");
+            String timer = timerText();
+            text = timer.isEmpty()
+                    ? (isPaused ? "已暂停" : (isPlaying ? "播放中" : "待命"))
+                    : timer;
         }
-        String prefix = timerPrefix();
-        if (!prefix.isEmpty()) title = prefix + title;
         PendingIntent open = PendingIntent.getActivity(this, 10,
                 new Intent(this, MainActivity.class), pendingFlags());
         Notification.Builder b = new Notification.Builder(this, CHANNEL)
