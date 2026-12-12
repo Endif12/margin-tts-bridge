@@ -1875,47 +1875,77 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         return bmp;
     }
 
-    private Bitmap renderCover(String title) {
+    private Bitmap renderCover(String rawTitle) {
         final int size = 512;
-        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bmp);
-        canvas.drawColor(Color.rgb(38, 54, 66));
+        final int margin = 56;
+        final int maxW = size - margin * 2;
+        final int maxH = size - margin * 2;
+        String t = rawTitle == null ? "" : rawTitle.trim();
+        // Book-title marks are noise on a cover.
+        if (t.startsWith("《") && t.endsWith("》") && t.length() > 2) {
+            t = t.substring(1, t.length() - 1).trim();
+        }
+        if (t.isEmpty()) t = "朗读桥";
+        int n = t.codePointCount(0, t.length());
+        int maxLines = Math.max(1, Math.min(6, n));
+        // Pick the line count whose ideal glyph size is the largest, so the
+        // text fills the square (4 chars -> 2/2, 8 chars -> 3/3/2, ...).
+        float best = 0f;
+        int bestLines = 1;
+        for (int lines = 1; lines <= maxLines; lines++) {
+            int per = (int) Math.ceil(n / (double) lines);
+            float byWidth = (float) maxW / Math.max(1, per);
+            float byHeight = (float) maxH / (lines * 1.18f);
+            float candidate = Math.min(byWidth, byHeight);
+            if (candidate > best) {
+                best = candidate;
+                bestLines = lines;
+            }
+        }
+        best = Math.min(best, 240f);
         Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
         text.setColor(Color.rgb(246, 241, 230));
         text.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-        text.setTextSize(54f);
         text.setTextAlign(Paint.Align.CENTER);
-        final int maxW = size - 96;
-        String s = title.replace('\n', ' ').trim();
         List<String> lines = new ArrayList<>();
-        int start = 0;
-        while (start < s.length() && lines.size() < 6) {
-            int n = text.breakText(s.substring(start), true, maxW, null);
-            if (n <= 0) n = 1;
-            lines.add(s.substring(start, start + n).trim());
-            start += n;
+        int base = n / bestLines;
+        int rem = n % bestLines;
+        int cp = 0;
+        for (int i = 0; i < bestLines; i++) {
+            int len = base + (i < rem ? 1 : 0);
+            if (len <= 0) continue;
+            int s0 = t.offsetByCodePoints(0, cp);
+            int s1 = t.offsetByCodePoints(0, cp + len);
+            String line = t.substring(s0, s1).trim();
+            if (!line.isEmpty()) lines.add(line);
+            cp += len;
         }
-        if (start < s.length() && !lines.isEmpty()) {
-            String last = lines.get(lines.size() - 1);
-            String withMark = last + "…";
-            while (last.length() > 1 && text.measureText(withMark) > maxW) {
-                last = last.substring(0, last.length() - 1);
-                withMark = last + "…";
-            }
-            lines.set(lines.size() - 1, withMark);
+        if (lines.isEmpty()) lines.add(t);
+        text.setTextSize(best);
+        float widest = 0f;
+        for (String line : lines) widest = Math.max(widest, text.measureText(line));
+        if (widest > maxW && widest > 0) {
+            best *= (float) maxW / widest;
+            text.setTextSize(best);
         }
         Paint.FontMetrics fm = text.getFontMetrics();
-        float lineH = (fm.descent - fm.ascent) * 1.16f;
-        float y = size / 2f - (lineH * lines.size()) / 2f - fm.ascent;
+        float lineH = (fm.descent - fm.ascent) * 1.12f;
+        float totalH = lineH * lines.size();
+        if (totalH > maxH) {
+            best *= (float) maxH / totalH;
+            text.setTextSize(best);
+            fm = text.getFontMetrics();
+            lineH = (fm.descent - fm.ascent) * 1.12f;
+            totalH = lineH * lines.size();
+        }
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        canvas.drawColor(Color.rgb(38, 54, 66));
+        float y = size / 2f - totalH / 2f - fm.ascent;
         for (String line : lines) {
             canvas.drawText(line, size / 2f, y, text);
             y += lineH;
         }
-        Paint tag = new Paint(Paint.ANTI_ALIAS_FLAG);
-        tag.setColor(Color.argb(130, 246, 241, 230));
-        tag.setTextSize(20f);
-        tag.setTextAlign(Paint.Align.CENTER);
-        canvas.drawText("朗读桥", size / 2f, size - 26f, tag);
         return bmp;
     }
 
