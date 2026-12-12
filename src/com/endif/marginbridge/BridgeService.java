@@ -14,6 +14,11 @@ import android.content.SharedPreferences;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Typeface;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.AudioFormat;
@@ -110,6 +115,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private float rate = 1f;
     private int index = 0;
     private int gen = 0;
+    private Bitmap artBitmap;
+    private String artTitle = "";
+    private String cardChapter = "";
     private long lastSkipAt = 0;
     private int lastSkipDir = 0;
     private int errors = 0;
@@ -759,6 +767,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             pending.clear();
             clearCacheFiles();
             index = Math.max(0, Math.min(start, sentences.size() - 1));
+            cardChapter = "";
             lastChapter = currentChapter();
             cueUntil = 0;
             main.removeCallbacks(cueTick);
@@ -964,6 +973,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 finish();
                 return;
             }
+            refreshChapterCard();
             // Give the chapter cue a moment of silence before the new text:
             // the tone starts, then the sentence follows.
             long cueLeft = cueUntil - System.currentTimeMillis();
@@ -1424,6 +1434,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             }
         }
         updateSessionState();
+        updateMetadata();
         updateNotification();
         writePosition(true);
     }
@@ -1459,6 +1470,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
         main.removeCallbacks(posTick);
         main.postDelayed(posTick, 15000);
+        updateMetadata();
+        updateNotification();
     }
 
     void stopPlayback() {
@@ -1496,6 +1509,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         main.removeCallbacks(countdownTick);
         abandonFocus();
         updateSessionState();
+        updateMetadata();
         updateNotification();
         scheduleIdleStop();
     }
@@ -1562,6 +1576,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         main.removeCallbacks(countdownTick);
         abandonFocus();
         updateSessionState();
+        updateMetadata();
         updateNotification();
         scheduleIdleStop();
     }
@@ -1842,25 +1857,92 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }).start();
     }
 
+    // A generated "cover" carrying the book title: SystemUI switches the
+    // media card to the artwork layout (cover left, text middle, controls
+    // right) only when the session has art.
+    private Bitmap coverFor(String title) {
+        String t = title == null ? "" : title.trim();
+        if (t.isEmpty()) t = "朗读桥";
+        synchronized (lock) {
+            if (artBitmap != null && t.equals(artTitle)) return artBitmap;
+        }
+        Bitmap bmp = renderCover(t);
+        synchronized (lock) {
+            artTitle = t;
+            artBitmap = bmp;
+        }
+        return bmp;
+    }
+
+    private Bitmap renderCover(String title) {
+        final int size = 512;
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        canvas.drawColor(Color.rgb(38, 54, 66));
+        Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+        text.setColor(Color.rgb(246, 241, 230));
+        text.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        text.setTextSize(54f);
+        text.setTextAlign(Paint.Align.CENTER);
+        final int maxW = size - 96;
+        String s = title.replace('\n', ' ').trim();
+        List<String> lines = new ArrayList<>();
+        int start = 0;
+        while (start < s.length() && lines.size() < 6) {
+            int n = text.breakText(s.substring(start), true, maxW, null);
+            if (n <= 0) n = 1;
+            lines.add(s.substring(start, start + n).trim());
+            start += n;
+        }
+        if (start < s.length() && !lines.isEmpty()) {
+            String last = lines.get(lines.size() - 1);
+            String withMark = last + "…";
+            while (last.length() > 1 && text.measureText(withMark) > maxW) {
+                last = last.substring(0, last.length() - 1);
+                withMark = last + "…";
+            }
+            lines.set(lines.size() - 1, withMark);
+        }
+        Paint.FontMetrics fm = text.getFontMetrics();
+        float lineH = (fm.descent - fm.ascent) * 1.16f;
+        float y = size / 2f - (lineH * lines.size()) / 2f - fm.ascent;
+        for (String line : lines) {
+            canvas.drawText(line, size / 2f, y, text);
+            y += lineH;
+        }
+        Paint tag = new Paint(Paint.ANTI_ALIAS_FLAG);
+        tag.setColor(Color.argb(130, 246, 241, 230));
+        tag.setTextSize(20f);
+        tag.setTextAlign(Paint.Align.CENTER);
+        canvas.drawText("朗读桥", size / 2f, size - 26f, tag);
+        return bmp;
+    }
+
     private void updateMetadata() {
         if (session == null) return;
         String ch;
-        String title;
         String album;
+        boolean isPlaying;
+        boolean isPaused;
         synchronized (lock) {
             ch = currentChapter();
             album = bookTitle;
+            isPlaying = playing;
+            isPaused = paused;
         }
+        String status = isPaused ? "已暂停" : (isPlaying ? "播放中" : "待命");
         String remain = timerPrefix();
-        title = ch.isEmpty() ? (album.isEmpty() ? "Margin Reader 朗读" : album) : ch;
+        String title = ch.isEmpty() ? (album.isEmpty() ? "Margin Reader 朗读" : album) : ch;
         if (!remain.isEmpty()) title = remain + title;
+        Bitmap art = coverFor(album);
         try {
             android.media.MediaMetadata.Builder md = new android.media.MediaMetadata.Builder()
-                    .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, title);
-            // Only a chapter gets the book name as its second line.
-            if (!ch.isEmpty() && !album.isEmpty()) {
-                md.putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, album);
-                md.putString(android.media.MediaMetadata.METADATA_KEY_ALBUM, album);
+                    .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, title)
+                    .putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, status)
+                    .putString(android.media.MediaMetadata.METADATA_KEY_ALBUM, album);
+            if (art != null) {
+                md.putBitmap(android.media.MediaMetadata.METADATA_KEY_ART, art);
+                md.putBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART, art);
             }
             session.setMetadata(md.build());
         } catch (Exception ignored) {
@@ -1890,21 +1972,33 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         nm.notify(1, buildNotification());
     }
 
+    // Chapter changes should retitle the card even when the chapter cue is off.
+    private void refreshChapterCard() {
+        String ch;
+        synchronized (lock) {
+            ch = currentChapter();
+            if (ch.equals(cardChapter)) return;
+            cardChapter = ch;
+        }
+        updateMetadata();
+        updateNotification();
+    }
+
     private Notification buildNotification() {
         boolean isPlaying;
         boolean isPaused;
         String title;
         String text;
+        String book;
         synchronized (lock) {
             isPlaying = playing;
             isPaused = paused;
-            title = bookTitle.isEmpty() ? "朗读桥" : bookTitle;
+            book = bookTitle;
             String ch = currentChapter();
-            // Short enough for the media card's single-line subtitle: the
-            // ROM truncates "正在朗读" to "正在…". Chapters still win when
-            // the book provides them.
-            text = !ch.isEmpty() ? ch
-                    : (isPaused ? "已暂停" : (isPlaying ? "播放中" : "待命"));
+            // The cover carries the book title; the text lines show the
+            // chapter and the transport state.
+            title = !ch.isEmpty() ? ch : (book.isEmpty() ? "朗读桥" : book);
+            text = isPaused ? "已暂停" : (isPlaying ? "播放中" : "待命");
         }
         String prefix = timerPrefix();
         if (!prefix.isEmpty()) title = prefix + title;
@@ -1917,6 +2011,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 .setContentIntent(open)
                 .setOnlyAlertOnce(true)
                 .setOngoing(isPlaying && !isPaused)
+                .setLargeIcon(coverFor(book))
                 .addAction(new Notification.Action.Builder(R.drawable.ic_skip_prev,
                         "上一句", action(ACTION_PREV, 11)).build())
                 .addAction(new Notification.Action.Builder(
