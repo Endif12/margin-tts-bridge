@@ -115,6 +115,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private float rate = 1f;
     private int index = 0;
     private int gen = 0;
+    private int balanceStep = 0;
     private Bitmap artBitmap;
     private String artTitle = "";
     private String cardChapter = "";
@@ -1106,14 +1107,33 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
     }
 
-    // First key that is allowed right now, starting from a rotating cursor so
-    // two configured keys share the work roughly 50/50 instead of pinning the
-    // first one. -1 when every key is cooling down.
+    // First key that is allowed right now. Normally a rotating cursor keeps
+    // two keys 50/50; when their monthly usage differs by more than 5%, the
+    // lighter key gets two sentences for every one of the heavier key until
+    // they are balanced again. -1 when every key is cooling down.
     private int pickKeyIndex() {
         synchronized (lock) {
             if (azKeys.isEmpty()) return (azKey == null || azKey.isEmpty()) ? -1 : 0;
             long now = System.currentTimeMillis();
             int n = azKeys.size();
+            if (n == 2) {
+                int[] use = monthlyUsage();
+                int hi = Math.max(use[0], use[1]);
+                int diff = Math.abs(use[0] - use[1]);
+                if (hi > 0 && diff * 100 > hi * 5) {
+                    int low = use[0] <= use[1] ? 0 : 1;
+                    int high = 1 - low;
+                    int step = balanceStep++ % 3;
+                    int pick = step == 2 ? high : low;
+                    if (keyCoolUntil(azKeys.get(pick)) > now) pick = 1 - pick;
+                    if (keyCoolUntil(azKeys.get(pick)) <= now) {
+                        keyIndex = pick;
+                        keyCursor = (pick + 1) % n;
+                        return pick;
+                    }
+                    // Both are cooling: fall through to the wait logic below.
+                }
+            }
             int start = ((keyCursor % n) + n) % n;
             long soonest = Long.MAX_VALUE;
             int soonestIdx = start;
@@ -1134,6 +1154,21 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             keyIndex = soonestIdx;
             return -1;
         }
+    }
+
+    // This month's characters per Azure key (indices 0/1), from the app's own
+    // counters, so the balance decision survives restarts.
+    private int[] monthlyUsage() {
+        int[] out = {0, 0};
+        try {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            if (monthKey().equals(p.getString("usageMonth", ""))) {
+                out[0] = p.getInt("usage0", 0);
+                out[1] = p.getInt("usage1", 0);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
     }
 
     // Peek: is any key usable right now? Never moves the round-robin cursor.
