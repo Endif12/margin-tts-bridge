@@ -110,6 +110,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private float rate = 1f;
     private int index = 0;
     private int gen = 0;
+    private int cardIndex = -1;
     private long lastSkipAt = 0;
     private int lastSkipDir = 0;
     private int errors = 0;
@@ -759,6 +760,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             pending.clear();
             clearCacheFiles();
             index = Math.max(0, Math.min(start, sentences.size() - 1));
+            cardIndex = -1;
             lastChapter = currentChapter();
             cueUntil = 0;
             main.removeCallbacks(cueTick);
@@ -964,6 +966,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 finish();
                 return;
             }
+            refreshCard();
             // Give the chapter cue a moment of silence before the new text:
             // the tone starts, then the sentence follows.
             long cueLeft = cueUntil - System.currentTimeMillis();
@@ -1847,9 +1850,11 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         String ch;
         String title;
         String album;
+        String sent;
         synchronized (lock) {
             ch = currentChapter();
             album = bookTitle;
+            sent = currentSentence();
         }
         String remain = timerPrefix();
         title = ch.isEmpty() ? (album.isEmpty() ? "Margin Reader 朗读" : album) : ch;
@@ -1857,9 +1862,11 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         try {
             android.media.MediaMetadata.Builder md = new android.media.MediaMetadata.Builder()
                     .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, title);
-            // Only a chapter gets the book name as its second line.
-            if (!ch.isEmpty() && !album.isEmpty()) {
-                md.putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, album);
+            // The second line carries the sentence being read (more useful
+            // than a static book name while listening).
+            if (!ch.isEmpty()) {
+                String second = sent.isEmpty() ? album : sent;
+                md.putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, second);
                 md.putString(android.media.MediaMetadata.METADATA_KEY_ALBUM, album);
             }
             session.setMetadata(md.build());
@@ -1890,6 +1897,17 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         nm.notify(1, buildNotification());
     }
 
+    // Refresh the media card when the sentence changes (the notification
+    // subtitle and the session's second metadata line now follow the voice).
+    private void refreshCard() {
+        synchronized (lock) {
+            if (index == cardIndex) return;
+            cardIndex = index;
+        }
+        updateMetadata();
+        updateNotification();
+    }
+
     private Notification buildNotification() {
         boolean isPlaying;
         boolean isPaused;
@@ -1898,14 +1916,16 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         synchronized (lock) {
             isPlaying = playing;
             isPaused = paused;
-            title = bookTitle.isEmpty() ? "朗读桥" : bookTitle;
             String ch = currentChapter();
-            // Short enough for the media card's single-line subtitle: the
-            // ROM truncates "正在朗读" to "正在…". Chapters still win when
-            // the book provides them.
-            text = !ch.isEmpty() ? ch
+            String sent = currentSentence();
+            // The media template gives the title one line and the text two;
+            // the chapter is the best title, the sentence the most useful
+            // subtitle (and it fills both lines, so more words stay visible).
+            title = !ch.isEmpty() ? ch : (bookTitle.isEmpty() ? "朗读桥" : bookTitle);
+            text = !sent.isEmpty() ? sent
                     : (isPaused ? "已暂停" : (isPlaying ? "播放中" : "待命"));
         }
+        if (text.length() > 200) text = text.substring(0, 200) + "…";
         String prefix = timerPrefix();
         if (!prefix.isEmpty()) title = prefix + title;
         PendingIntent open = PendingIntent.getActivity(this, 10,
