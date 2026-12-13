@@ -116,6 +116,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private int index = 0;
     private int gen = 0;
     private int balanceStep = 0;
+    private String coverTitle = "";
+    private Bitmap appIconArt;
+    private boolean appIconLoaded = false;
     private Bitmap artBitmap;
     private String artTitle = "";
     private String cardChapter = "";
@@ -698,18 +701,19 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         final double autoHours = o.optDouble("autoStopHours", 0);
         final boolean chapterSoundOn = o.optBoolean("chapterSound", true);
         final String vault = o.optString("vaultPath", "");
+        final String cover = o.optString("coverTitle", "");
         final JSONArray meta = o.optJSONArray("unitsMeta");
         main.post(() -> {
             if (vault != null && !vault.isEmpty()) {
                 vaultPath = vault;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("vaultPath", vault).apply();
             }
-            doPlay(list, meta, m, title, marks, keyList, regionList, voice, gKey, gVoice, r, start, stop, autoStop, autoHours, chapterSoundOn);
+            doPlay(list, meta, m, title, cover, marks, keyList, regionList, voice, gKey, gVoice, r, start, stop, autoStop, autoHours, chapterSoundOn);
         });
         return "{\"ok\":true,\"total\":" + list.size() + "}";
     }
 
-    private void doPlay(List<String> list, JSONArray meta, String m, String title, JSONArray marks,
+    private void doPlay(List<String> list, JSONArray meta, String m, String title, String cover, JSONArray marks,
                         List<String> keys, List<String> regions, String voice,
                         String gKey, String gVoice, float r, int start, long stop,
                         long autoStop, double autoHours, boolean chapterSoundOn) {
@@ -717,6 +721,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             stopInternal();
             mode = m;
             bookTitle = title == null ? "" : title;
+            coverTitle = cover == null ? "" : cover.trim();
             markAt.clear();
             markChapter.clear();
             chapterSound = chapterSoundOn;
@@ -1526,6 +1531,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             unitBlock.clear();
             unitOffset.clear();
             bookTitle = "";
+            coverTitle = "";
             markAt.clear();
             markChapter.clear();
             prepared.clear();
@@ -1895,10 +1901,15 @@ public class BridgeService extends Service implements HttpBridge.Routes {
 
     // A generated "cover" carrying the book title: SystemUI switches the
     // media card to the artwork layout (cover left, text middle, controls
-    // right) only when the session has art.
+    // right) only when the session has art. With no active book we show the
+    // app's own launcher icon instead of a text cover.
     private Bitmap coverFor(String title) {
         String t = title == null ? "" : title.trim();
-        if (t.isEmpty()) t = "朗读桥";
+        if (t.isEmpty()) {
+            Bitmap icon = launcherArt();
+            if (icon != null) return icon;
+            t = "朗读桥";
+        }
         synchronized (lock) {
             if (artBitmap != null && t.equals(artTitle)) return artBitmap;
         }
@@ -1906,6 +1917,29 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         synchronized (lock) {
             artTitle = t;
             artBitmap = bmp;
+        }
+        return bmp;
+    }
+
+    // The launcher icon as a bitmap (adaptive icons draw fine into a canvas).
+    private Bitmap launcherArt() {
+        synchronized (lock) {
+            if (appIconLoaded) return appIconArt;
+        }
+        Bitmap bmp = null;
+        try {
+            android.graphics.drawable.Drawable d = getDrawable(R.mipmap.ic_launcher);
+            if (d != null) {
+                bmp = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888);
+                Canvas c = new Canvas(bmp);
+                d.setBounds(0, 0, 512, 512);
+                d.draw(c);
+            }
+        } catch (Exception ignored) {
+        }
+        synchronized (lock) {
+            appIconArt = bmp;
+            appIconLoaded = true;
         }
         return bmp;
     }
@@ -2002,7 +2036,10 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         // While the manual sleep timer runs, the second line is just the
         // countdown (no state text, no brackets).
         String second = timer.isEmpty() ? status : timer;
-        Bitmap art = coverFor(album);
+        String coverName = (isPlaying || isPaused)
+                ? (coverTitle.isEmpty() ? album : coverTitle)
+                : "";
+        Bitmap art = coverFor(coverName);
         try {
             android.media.MediaMetadata.Builder md = new android.media.MediaMetadata.Builder()
                     .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, title)
@@ -2058,6 +2095,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         String title;
         String text;
         String book;
+        String coverName;
         synchronized (lock) {
             isPlaying = playing;
             isPaused = paused;
@@ -2070,6 +2108,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             text = timer.isEmpty()
                     ? (isPaused ? "已暂停" : (isPlaying ? "播放中" : "待命"))
                     : timer;
+            coverName = (isPlaying || isPaused)
+                    ? (coverTitle.isEmpty() ? book : coverTitle)
+                    : "";
         }
         PendingIntent open = PendingIntent.getActivity(this, 10,
                 new Intent(this, MainActivity.class), pendingFlags());
@@ -2080,7 +2121,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 .setContentIntent(open)
                 .setOnlyAlertOnce(true)
                 .setOngoing(isPlaying && !isPaused)
-                .setLargeIcon(coverFor(book))
+                .setLargeIcon(coverFor(coverName))
                 .addAction(new Notification.Action.Builder(R.drawable.ic_skip_prev,
                         "上一句", action(ACTION_PREV, 11)).build())
                 .addAction(new Notification.Action.Builder(
