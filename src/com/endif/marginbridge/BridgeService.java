@@ -299,8 +299,6 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     // countdown in the notification.
     private volatile long autoStopAt = 0;
     private volatile float autoStopHours = 0;
-    private long pausedAt = 0;
-    private static final long AUTO_RESUME_GAP_MS = 10 * 60 * 1000L;
     private final Runnable sleepStop = () -> {
         boolean fire = false;
         boolean auto = false;
@@ -787,7 +785,6 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             stopAt = stop > 0 ? stop : 0;
             autoStopAt = autoStop > 0 ? autoStop : 0;
             autoStopHours = (float) (autoHours > 0 ? Math.min(24, autoHours) : 0);
-            pausedAt = 0;
         }
         scheduleSleep();
         if ("system".equals(mode)) {
@@ -1458,7 +1455,6 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         synchronized (lock) {
             if (!playing || paused) return;
             paused = true;
-            pausedAt = System.currentTimeMillis();
             if (!fromFocus) resumeAfterFocus = false;
             if (player != null) {
                 try {
@@ -1482,19 +1478,10 @@ public class BridgeService extends Service implements HttpBridge.Routes {
 
     void resume() {
         boolean started = false;
-        boolean rearm = false;
         requestFocus();
         synchronized (lock) {
             if (!playing || !paused) return;
             paused = false;
-            long now = System.currentTimeMillis();
-            // A pause longer than ten minutes counts as a new playback
-            // session: restart the automatic safety timer from here.
-            if (autoStopHours > 0 && pausedAt > 0 && now - pausedAt > AUTO_RESUME_GAP_MS) {
-                autoStopAt = now + (long) (autoStopHours * 3600f * 1000f);
-                rearm = true;
-            }
-            pausedAt = 0;
             if (player != null) {
                 try {
                     player.start();
@@ -1504,7 +1491,6 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 }
             }
         }
-        if (rearm) scheduleSleep();
         if (!started) {
             main.post(this::maybePlay);
             updateSessionState();
@@ -1540,7 +1526,6 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             stopAt = 0;
             autoStopAt = 0;
             autoStopHours = 0;
-            pausedAt = 0;
             fallbackSystem = false;
             cloudRetryAt = 0;
             cloudRetryStep = 0;
