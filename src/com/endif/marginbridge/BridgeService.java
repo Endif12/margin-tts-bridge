@@ -101,6 +101,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private long cloudRetryAt = 0;
     private volatile int cloudRetryStep = 0;
     private boolean systemSpeaking = false;
+    private int utterSeq = 0;
+    private int lastUtterDone = -1;
     private boolean chapterSound = true;
     private String lastChapter = "";
     private long chapterSoundAt = 0;
@@ -1371,14 +1373,15 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             if (!playing || paused || done || index >= sentences.size() || tts == null) return;
             final int i = index;
             final int myGen = gen;
-            setSystemListener(myGen);
+            final int seq = ++utterSeq;
+            setSystemListener(myGen, seq);
             systemSpeaking = true;
-            tts.speak(sentences.get(i), TextToSpeech.QUEUE_FLUSH, null, "b" + i);
+            tts.speak(sentences.get(i), TextToSpeech.QUEUE_FLUSH, null, "b" + seq);
             updateSessionState();
         }
     }
 
-    private void setSystemListener(final int myGen) {
+    private void setSystemListener(final int myGen, final int seq) {
         if (tts == null) return;
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override
@@ -1390,7 +1393,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 main.post(() -> {
                     synchronized (lock) {
                         systemSpeaking = false;
-                        if (myGen != gen || paused || !playing || done) return;
+                        if (myGen != gen || seq != utterSeq || seq == lastUtterDone
+                                || paused || !playing || done) return;
+                        lastUtterDone = seq;
                         if (index < sentences.size()) index++;
                         if (index >= sentences.size()) {
                             finish();
@@ -1406,7 +1411,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 main.post(() -> {
                     synchronized (lock) {
                         systemSpeaking = false;
-                        if (myGen != gen) return;
+                        if (myGen != gen || seq != utterSeq || seq == lastUtterDone) return;
+                        lastUtterDone = seq;
                         error = "系统语音合成失败";
                         errors++;
                         if (index < sentences.size()) index++;
