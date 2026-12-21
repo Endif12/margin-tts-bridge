@@ -2,7 +2,7 @@
 
 把 **Azure 云端语音** 或 **手机自带离线语音** 借给 Obsidian 的 [Margin Reader](https://github.com/Endif12/margin-reader) 插件，用原生前台服务播放，解决 WebView 做不到的两件事：
 
-- **通知栏与锁屏**：显示书名和当前章节，播放/暂停/上一句/下一句/停止都可操作。
+- **通知栏与锁屏**：显示书名和当前章节，播放/暂停/上一句/下一句/停止都可操作；点击通知卡片或系统媒体播放器直接回到 Margin Reader 阅读界面。
 - **锁屏继续播**（前台服务 + 媒体会话）
 - **耳机线控**（播放/暂停/停止/上一句/下一句）
 
@@ -10,7 +10,7 @@
 
 ## 安装
 
-从本仓库的 [Releases](https://github.com/Endif12/margin-tts-bridge/releases) 下载 `margin-tts-bridge-1.59.apk`，在手机上允许「安装未知来源应用」后安装。没有上架应用商店。
+从本仓库的 [Releases](https://github.com/Endif12/margin-tts-bridge/releases) 下载 `margin-tts-bridge-1.60.apk`，在手机上允许「安装未知来源应用」后安装。没有上架应用商店。
 
 ## 使用
 

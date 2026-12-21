@@ -26,6 +26,7 @@ import android.media.AudioTrack;
 import android.media.MediaPlayer;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
@@ -70,6 +71,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
 
     private static final String CHANNEL = "bridge";
     private static final String PREFS = "bridge";
+    private static final String OBSIDIAN_PKG = "md.obsidian";
 
     private final Object lock = new Object();
     private final List<String> sentences = new ArrayList<>();
@@ -133,6 +135,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private boolean done = false;
     private String error = "";
     private String vaultPath = "";
+    private String bookPath = "";
     private long lastPosWrite = 0;
     private boolean destroyed = false;
     private final Runnable posTick = () -> {
@@ -451,6 +454,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         audio = (AudioManager) getSystemService(AUDIO_SERVICE);
         alarm = (AlarmManager) getSystemService(ALARM_SERVICE);
         vaultPath = getSharedPreferences(PREFS, MODE_PRIVATE).getString("vaultPath", "");
+        bookPath = getSharedPreferences(PREFS, MODE_PRIVATE).getString("bookPath", "");
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         if (pm != null) wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "marginbridge:playback");
         createChannel();
@@ -701,12 +705,18 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         final double autoHours = o.optDouble("autoStopHours", 0);
         final boolean chapterSoundOn = o.optBoolean("chapterSound", true);
         final String vault = o.optString("vaultPath", "");
+        final String bookPathIn = o.optString("bookPath", "");
         final String cover = o.optString("coverTitle", "");
         final JSONArray meta = o.optJSONArray("unitsMeta");
         main.post(() -> {
             if (vault != null && !vault.isEmpty()) {
                 vaultPath = vault;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("vaultPath", vault).apply();
+            }
+            // The book's vault path lets a notification tap land right on it.
+            if (bookPathIn != null && !bookPathIn.trim().isEmpty()) {
+                bookPath = bookPathIn.trim();
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("bookPath", bookPath).apply();
             }
             doPlay(list, meta, m, title, cover, marks, keyList, regionList, voice, gKey, gVoice, r, start, stop, autoStop, autoHours, chapterSoundOn);
         });
@@ -803,6 +813,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         scanUsbAudio();
         maybePlay();
         updateMetadata();
+        if (session != null) session.setSessionActivity(openPendingIntent());
         updateNotification();
         writePosition(true);
         cancelIdleStop();
@@ -1677,7 +1688,51 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         android.media.MediaMetadata.Builder md = new android.media.MediaMetadata.Builder()
                 .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, "Margin Reader 朗读");
         session.setMetadata(md.build());
+        session.setSessionActivity(openPendingIntent());
         session.setActive(true);
+    }
+
+    // Tapping the notification card or the system media player brings up the
+    // reading screen instead of the bridge's own settings screen. The plugin
+    // sends the current book's vault path, which opens that book straight in
+    // Margin Reader through its protocol handler; older plugins (no path) or a
+    // missing handler only start Obsidian, and without Obsidian the bridge
+    // screen stays as the last resort.
+    private PendingIntent openPendingIntent() {
+        Intent target = obsidianReaderIntent();
+        if (target == null) target = obsidianLaunchIntent();
+        if (target == null) target = new Intent(this, MainActivity.class);
+        return PendingIntent.getActivity(this, 10, target, pendingFlags());
+    }
+
+    private Intent obsidianReaderIntent() {
+        String path = bookPath;
+        if (path == null || path.isEmpty()) {
+            try {
+                path = getSharedPreferences(PREFS, MODE_PRIVATE).getString("bookPath", "");
+            } catch (Exception ignored) {
+            }
+        }
+        if (path == null || path.trim().isEmpty()) return null;
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("obsidian://margin-reader-open?file=" + Uri.encode(path.trim())));
+            i.addCategory(Intent.CATEGORY_BROWSABLE);
+            i.setPackage(OBSIDIAN_PKG);
+            if (i.resolveActivity(getPackageManager()) == null) return null;
+            return i;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private Intent obsidianLaunchIntent() {
+        try {
+            Intent i = getPackageManager().getLaunchIntentForPackage(OBSIDIAN_PKG);
+            if (i != null) return i;
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     private void updateSessionState() {
@@ -2103,8 +2158,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     ? (coverTitle.isEmpty() ? book : coverTitle)
                     : "";
         }
-        PendingIntent open = PendingIntent.getActivity(this, 10,
-                new Intent(this, MainActivity.class), pendingFlags());
+        PendingIntent open = openPendingIntent();
         Notification.Builder b = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_reader)
                 .setContentTitle(title)
