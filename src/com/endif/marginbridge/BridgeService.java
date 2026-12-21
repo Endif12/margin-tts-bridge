@@ -1255,6 +1255,29 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         coolKey(key, until);
     }
 
+    // Usage/billing characters for Azure/Google TTS: a Chinese character (Han
+    // ideograph) counts as 2 characters, everything else as 1. The reader's
+    // own total-character display is unrelated and still counts one per char.
+    private static boolean isHanCodePoint(int cp) {
+        return (cp >= 0x3400 && cp <= 0x4DBF)
+                || (cp >= 0x4E00 && cp <= 0x9FFF)
+                || (cp >= 0xF900 && cp <= 0xFAFF)
+                || (cp >= 0x20000 && cp <= 0x2EBEF)
+                || (cp >= 0x2F800 && cp <= 0x2FA1F)
+                || (cp >= 0x30000 && cp <= 0x323AF);
+    }
+
+    private static int billingChars(String text) {
+        if (text == null || text.isEmpty()) return 0;
+        int n = 0;
+        for (int i = 0; i < text.length(); ) {
+            int cp = text.codePointAt(i);
+            n += isHanCodePoint(cp) ? 2 : 1;
+            i += Character.charCount(cp);
+        }
+        return n;
+    }
+
     private void requestSynth(final int i) {
         final int myGen;
         final boolean google;
@@ -1269,6 +1292,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         synchronized (lock) {
             text = sentences.get(i);
         }
+        final int billed = billingChars(text);
         synth.submit(() -> {
             try {
                 byte[] bytes = null;
@@ -1354,20 +1378,20 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 synchronized (lock) {
                     prepared.put(i, f);
                     pending.remove(i);
-                    chars += text.length();
+                    chars += billed;
                     if (google) {
                         int gi = googleVoice.toLowerCase(java.util.Locale.US).contains("chirp") ? 0 : 1;
-                        googleChars[gi] += text.length();
+                        googleChars[gi] += billed;
                         usedIdx = 2 + gi;
                     } else if (usedIdx >= 0 && usedIdx < keyChars.size()) {
-                        keyChars.set(usedIdx, keyChars.get(usedIdx) + text.length());
+                        keyChars.set(usedIdx, keyChars.get(usedIdx) + billed);
                     }
                     // A transient failure is over; stop reporting it so the
                     // plugin does not tear the session down on a stale error.
                     if (!fallbackSystem) error = "";
                     cloudRetryStep = 0;
                 }
-                bumpMonthlyUsage(usedIdx, text.length());
+                bumpMonthlyUsage(usedIdx, billed);
                 main.post(this::maybePlay);
             } catch (Exception e) {
                 final String msg = String.valueOf(e.getMessage());
