@@ -87,7 +87,11 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private String azKey = "";
     private final List<String> azKeys = new ArrayList<>();
     private final List<String> azKeyRegions = new ArrayList<>();
+    private final List<Integer> azKeySlots = new ArrayList<>();
     private final List<Integer> keyChars = new ArrayList<>();
+    // Billing-character threshold per usage slot (0 Azure KEY 1, 1 KEY 2,
+    // 2 Google Chirp3, 3 WaveNet); 0 = no limit. Supplied by the plugin.
+    private int[] limitChars = new int[] {0, 0, 0, 0};
     private int keyIndex = -1;
     // Round-robin cursor: the next synthesis starts with the other key so two
     // subscriptions share the load instead of the first one doing everything.
@@ -713,6 +717,17 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
         final List<String> keyList = new ArrayList<>(keyMap.keySet());
         final List<String> regionList = new ArrayList<>(keyMap.values());
+        final List<Integer> keySlots = new ArrayList<>();
+        for (int i = 0; i < keyList.size(); i++) {
+            keySlots.add(keyList.size() == 1 ? (v1.isEmpty() ? 1 : 0) : Math.min(i, 1));
+        }
+        final int[] limitArr = new int[4];
+        JSONArray lim = o.optJSONArray("limitChars");
+        if (lim != null) {
+            for (int i = 0; i < 4 && i < lim.length(); i++) {
+                limitArr[i] = Math.max(0, lim.optInt(i, 0));
+            }
+        }
         final String voice = az == null ? "zh-CN-XiaoxiaoNeural" : az.optString("voice", "zh-CN-XiaoxiaoNeural");
         final JSONObject g = o.optJSONObject("google");
         final String gKey = g == null ? "" : g.optString("key", "");
@@ -737,18 +752,19 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 bookPath = bookPathIn.trim();
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("bookPath", bookPath).apply();
             }
-            doPlay(list, meta, m, title, cover, marks, keyList, regionList, voice, gKey, gVoice, r, start, stop, autoStop, autoHours, chapterSoundOn);
+            doPlay(list, meta, m, title, cover, marks, keyList, regionList, keySlots, limitArr, voice, gKey, gVoice, r, start, stop, autoStop, autoHours, chapterSoundOn);
         });
         return "{\"ok\":true,\"total\":" + list.size() + "}";
     }
 
     private void doPlay(List<String> list, JSONArray meta, String m, String title, String cover, JSONArray marks,
-                        List<String> keys, List<String> regions, String voice,
+                        List<String> keys, List<String> regions, List<Integer> keySlots, int[] limits, String voice,
                         String gKey, String gVoice, float r, int start, long stop,
                         long autoStop, double autoHours, boolean chapterSoundOn) {
         synchronized (lock) {
             stopInternal();
             mode = m;
+            limitChars = limits == null ? new int[] {0, 0, 0, 0} : limits;
             bookTitle = title == null ? "" : title;
             coverTitle = cover == null ? "" : cover.trim();
             markAt.clear();
@@ -773,6 +789,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             }
             azKeys.clear();
             azKeyRegions.clear();
+            azKeySlots.clear();
             keyChars.clear();
             if (keys != null) {
                 for (int i = 0; i < keys.size(); i++) {
@@ -781,6 +798,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     azKeys.add(k.trim());
                     String rg = (regions != null && i < regions.size()) ? regions.get(i) : "";
                     azKeyRegions.add(rg == null || rg.trim().isEmpty() ? "eastasia" : rg.trim());
+                    int slot = (keySlots != null && i < keySlots.size()) ? keySlots.get(i) : Math.min(i, 1);
+                    azKeySlots.add(slot);
                     keyChars.add(0);
                 }
             }
@@ -1162,13 +1181,13 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                     int high = 1 - low;
                     int step = balanceStep++ % 3;
                     int pick = step == 2 ? high : low;
-                    if (keyCoolUntil(azKeys.get(pick)) > now) pick = 1 - pick;
-                    if (keyCoolUntil(azKeys.get(pick)) <= now) {
+                    if (!azureKeyReady(pick, now)) pick = 1 - pick;
+                    if (azureKeyReady(pick, now)) {
                         keyIndex = pick;
                         keyCursor = (pick + 1) % n;
                         return pick;
                     }
-                    // Both are cooling: fall through to the wait logic below.
+                    // Both unavailable: fall through to the wait logic below.
                 }
             }
             int start = ((keyCursor % n) + n) % n;
@@ -1176,8 +1195,8 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             int soonestIdx = start;
             for (int step = 0; step < n; step++) {
                 int i = (start + step) % n;
-                String k = azKeys.get(i);
-                long until = keyCoolUntil(k);
+                if (azureKeyLimited(i)) continue;
+                long until = keyCoolUntil(azKeys.get(i));
                 if (until <= now) {
                     keyIndex = i;
                     keyCursor = (i + 1) % n;
@@ -1190,6 +1209,31 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             }
             keyIndex = soonestIdx;
             return -1;
+        }
+    }
+
+    private boolean azureKeyReady(int idx, long now) {
+        return idx >= 0 && idx < azKeys.size()
+                && !azureKeyLimited(idx)
+                && keyCoolUntil(azKeys.get(idx)) <= now;
+    }
+
+    private boolean azureKeyLimited(int idx) {
+        int slot = (idx >= 0 && idx < azKeySlots.size()) ? azKeySlots.get(idx) : (idx == 1 ? 1 : 0);
+        return slotLimited(slot);
+    }
+
+    // True when this usage slot has reached its configured stop threshold.
+    private boolean slotLimited(int slot) {
+        if (slot < 0 || slot > 3) return false;
+        int lim = limitChars != null && slot < limitChars.length ? limitChars[slot] : 0;
+        if (lim <= 0) return false;
+        try {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            if (!monthKey().equals(p.getString("usageMonth", ""))) return false;
+            return p.getInt("usage" + slot, 0) >= lim;
+        } catch (Exception ignored) {
+            return false;
         }
     }
 
@@ -1211,10 +1255,11 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     // Peek: is any key usable right now? Never moves the round-robin cursor.
     private boolean anyKeyReady() {
         synchronized (lock) {
-            if (azKeys.isEmpty()) return azKey != null && !azKey.isEmpty();
+            if (azKeys.isEmpty()) return azKey != null && !azKey.isEmpty()
+                    && !slotLimited(0);
             long now = System.currentTimeMillis();
-            for (String k : azKeys) {
-                if (keyCoolUntil(k) <= now) return true;
+            for (int i = 0; i < azKeys.size(); i++) {
+                if (azureKeyReady(i, now)) return true;
             }
             return false;
         }
@@ -1305,7 +1350,12 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                         if (fallbackSystem) { pending.remove(i); return; }
                     }
                     if (google) {
-                        usedIdx = 2;
+                        int gi = googleVoice.toLowerCase(java.util.Locale.US).contains("chirp") ? 0 : 1;
+                        usedIdx = 2 + gi;
+                        if (slotLimited(usedIdx)) {
+                            last = new java.io.IOException("Google 本月用量已达到停止阈值");
+                            break;
+                        }
                         try {
                             bytes = GoogleTts.synthesize(text, googleKey, googleVoice);
                             last = null;
