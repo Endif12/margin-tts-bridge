@@ -636,6 +636,25 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         }
     }
 
+    // Manual correction from the plugin's settings: replace this month's count
+    // for one key, so the bridge stops reporting its old total and the two-key
+    // balance starts from the corrected number.
+    private void setMonthlyUsage(int idx, int chars) {
+        try {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            String month = monthKey();
+            int i = idx >= 3 ? 3 : (idx == 2 ? 2 : (idx == 1 ? 1 : 0));
+            android.content.SharedPreferences.Editor ed = p.edit();
+            if (!month.equals(p.getString("usageMonth", ""))) {
+                ed.putString("usageMonth", month)
+                        .putInt("usage0", 0).putInt("usage1", 0)
+                        .putInt("usage2", 0).putInt("usage3", 0);
+            }
+            ed.putInt("usage" + i, Math.max(0, chars)).commit();
+        } catch (Exception ignored) {
+        }
+    }
+
     private String usageCharsJson() {
         try {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -911,6 +930,9 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 updateMetadata();
                 updateNotification();
             });
+        }
+        else if ("setUsage".equals(action)) {
+            setMonthlyUsage(o.optInt("keyIndex", -1), o.optInt("chars", 0));
         }
         else throw new Exception("未知操作：" + action);
         return "{\"ok\":true}";
