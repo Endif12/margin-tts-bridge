@@ -83,6 +83,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private final ExecutorService synth = Executors.newFixedThreadPool(2);
 
     private String bookTitle = "";
+    private String bookAuthor = "";
     private String mode = "azure";
     private String azKey = "";
     private final List<String> azKeys = new ArrayList<>();
@@ -129,6 +130,11 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     private boolean appIconLoaded = false;
     private Bitmap artBitmap;
     private String artTitle = "";
+    // Android 16+ media cards render the session artwork as a full-width
+    // background; a square cover would be zoomed and cropped there, so the
+    // wide variant matches the narrower (two-card) media widget aspect.
+    private Bitmap wideArtBitmap;
+    private String wideArtTitle = "";
     private String cardChapter = "";
     private long lastSkipAt = 0;
     private int lastSkipDir = 0;
@@ -741,6 +747,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         final String vault = o.optString("vaultPath", "");
         final String bookPathIn = o.optString("bookPath", "");
         final String cover = o.optString("coverTitle", "");
+        final String authorIn = o.optString("author", "");
         final JSONArray meta = o.optJSONArray("unitsMeta");
         main.post(() -> {
             if (vault != null && !vault.isEmpty()) {
@@ -752,14 +759,14 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 bookPath = bookPathIn.trim();
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("bookPath", bookPath).apply();
             }
-            doPlay(list, meta, m, title, cover, marks, keyList, regionList, keySlots, limitArr, voice, gKey, gVoice, r, start, stop, autoStop, autoHours, chapterSoundOn);
+            doPlay(list, meta, m, title, cover, authorIn, marks, keyList, regionList, keySlots, limitArr, voice, gKey, gVoice, r, start, stop, autoStop, autoHours, chapterSoundOn);
         });
         return "{\"ok\":true,\"total\":" + list.size() + "}";
     }
 
-    private void doPlay(List<String> list, JSONArray meta, String m, String title, String cover, JSONArray marks,
-                        List<String> keys, List<String> regions, List<Integer> keySlots, int[] limits, String voice,
-                        String gKey, String gVoice, float r, int start, long stop,
+    private void doPlay(List<String> list, JSONArray meta, String m, String title, String cover, String author,
+                        JSONArray marks, List<String> keys, List<String> regions, List<Integer> keySlots,
+                        int[] limits, String voice, String gKey, String gVoice, float r, int start, long stop,
                         long autoStop, double autoHours, boolean chapterSoundOn) {
         synchronized (lock) {
             stopInternal();
@@ -767,6 +774,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             limitChars = limits == null ? new int[] {0, 0, 0, 0} : limits;
             bookTitle = title == null ? "" : title;
             coverTitle = cover == null ? "" : cover.trim();
+            bookAuthor = author == null ? "" : author.trim();
             markAt.clear();
             markChapter.clear();
             chapterSound = chapterSoundOn;
@@ -1631,6 +1639,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             unitOffset.clear();
             bookTitle = "";
             coverTitle = "";
+            bookAuthor = "";
             markAt.clear();
             markChapter.clear();
             prepared.clear();
@@ -1910,6 +1919,16 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         return ch;
     }
 
+    // "书名-作者" for the new media card's second line, using the note's
+    // frontmatter values sent by the plugin (falling back to the EPUB title).
+    private String bookByline() {
+        String b = coverTitle == null ? "" : coverTitle.trim();
+        if (b.isEmpty()) b = bookTitle == null ? "" : bookTitle.trim();
+        String a = bookAuthor == null ? "" : bookAuthor.trim();
+        if (b.isEmpty()) return a;
+        return a.isEmpty() ? b : b + "-" + a;
+    }
+
     // A short system notification tone when playback crosses into a new
     // chapter; the first sentence of a fresh session stays silent.
     private boolean maybeChapterSound() {
@@ -2063,6 +2082,35 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         return bmp;
     }
 
+    // Wide art for Android 16+'s media card, where the artwork fills the card
+    // background. 16:9 fits the narrower two-card widget closely; the full
+    // width single-card variant crops only a little vertically, keeping the
+    // title inside the safe margins in both layouts.
+    private Bitmap wideCoverFor(String title) {
+        String t = title == null ? "" : title.trim();
+        if (t.isEmpty()) {
+            Bitmap icon = launcherArt();
+            if (icon != null) return icon;
+            t = "朗读桥";
+        }
+        synchronized (lock) {
+            if (wideArtBitmap != null && t.equals(wideArtTitle)) return wideArtBitmap;
+        }
+        Bitmap bmp = renderCoverWide(t);
+        synchronized (lock) {
+            wideArtTitle = t;
+            wideArtBitmap = bmp;
+        }
+        return bmp;
+    }
+
+    // Android 16 (API 36) changed the system media player card to the
+    // full-art background layout (with a horizontal card carousel when several
+    // apps are playing). Older releases keep the compact notification layout.
+    private static boolean newMediaUi() {
+        return Build.VERSION.SDK_INT >= 36;
+    }
+
     // The launcher icon as a bitmap (adaptive icons draw fine into a canvas).
     private Bitmap launcherArt() {
         synchronized (lock) {
@@ -2087,10 +2135,16 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     }
 
     private Bitmap renderCover(String rawTitle) {
-        final int size = 512;
-        final int margin = 56;
-        final int maxW = size - margin * 2;
-        final int maxH = size - margin * 2;
+        return renderCoverSized(rawTitle, 512, 512, 56, 240f);
+    }
+
+    private Bitmap renderCoverWide(String rawTitle) {
+        return renderCoverSized(rawTitle, 960, 540, 64, 130f);
+    }
+
+    private Bitmap renderCoverSized(String rawTitle, int w, int h, int margin, float fontCap) {
+        final int maxW = w - margin * 2;
+        final int maxH = h - margin * 2;
         String t = rawTitle == null ? "" : rawTitle.trim();
         // Book-title marks are noise on a cover.
         if (t.startsWith("《") && t.endsWith("》") && t.length() > 2) {
@@ -2100,7 +2154,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         int n = t.codePointCount(0, t.length());
         int maxLines = Math.max(1, Math.min(6, n));
         // Pick the line count whose ideal glyph size is the largest, so the
-        // text fills the square (4 chars -> 2/2, 8 chars -> 3/3/2, ...).
+        // text fills the available area as much as the cap allows.
         float best = 0f;
         int bestLines = 1;
         for (int lines = 1; lines <= maxLines; lines++) {
@@ -2113,7 +2167,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
                 bestLines = lines;
             }
         }
-        best = Math.min(best, 240f);
+        best = Math.min(best, fontCap);
         Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
         text.setColor(Color.rgb(246, 241, 230));
         text.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
@@ -2149,12 +2203,12 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             lineH = (fm.descent - fm.ascent) * 1.12f;
             totalH = lineH * lines.size();
         }
-        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bmp);
         canvas.drawColor(Color.rgb(38, 54, 66));
-        float y = size / 2f - totalH / 2f - fm.ascent;
+        float y = h / 2f - totalH / 2f - fm.ascent;
         for (String line : lines) {
-            canvas.drawText(line, size / 2f, y, text);
+            canvas.drawText(line, w / 2f, y, text);
             y += lineH;
         }
         return bmp;
@@ -2164,24 +2218,32 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         if (session == null) return;
         String ch;
         String album;
+        String byline;
         boolean isPlaying;
         boolean isPaused;
         synchronized (lock) {
             ch = currentChapter();
             album = bookTitle;
+            byline = bookByline();
             isPlaying = playing;
             isPaused = paused;
         }
         String status = isPaused ? "已暂停" : (isPlaying ? "播放中" : "待命");
         String timer = timerText();
+        boolean newUi = newMediaUi();
         String title = ch.isEmpty() ? (album.isEmpty() ? "Margin Reader 朗读" : album) : ch;
         // While the manual sleep timer runs, the second line is just the
-        // countdown (no state text, no brackets).
-        String second = timer.isEmpty() ? status : timer;
+        // countdown (no state text, no brackets). On Android 16+'s media card
+        // the second line shows the book-author byline instead of the
+        // transport state; older releases keep the status line.
+        String second = timer.isEmpty()
+                ? ((newUi && (isPlaying || isPaused) && !byline.isEmpty()) ? byline : status)
+                : timer;
         String coverName = (isPlaying || isPaused)
                 ? (coverTitle.isEmpty() ? album : coverTitle)
                 : "";
-        Bitmap art = coverFor(coverName);
+        Bitmap square = coverFor(coverName);
+        Bitmap art = newUi ? wideCoverFor(coverName) : square;
         try {
             android.media.MediaMetadata.Builder md = new android.media.MediaMetadata.Builder()
                     .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, title)
@@ -2244,11 +2306,14 @@ public class BridgeService extends Service implements HttpBridge.Routes {
             book = bookTitle;
             String ch = currentChapter();
             // The cover carries the book title; the text lines show the
-            // chapter and the transport state.
+            // chapter and the transport state (or the book-author byline on
+            // the new Android 16+ media card).
             title = !ch.isEmpty() ? ch : (book.isEmpty() ? "朗读桥" : book);
             String timer = timerText();
+            String status = isPaused ? "已暂停" : (isPlaying ? "播放中" : "待命");
+            String byline = bookByline();
             text = timer.isEmpty()
-                    ? (isPaused ? "已暂停" : (isPlaying ? "播放中" : "待命"))
+                    ? ((newMediaUi() && (isPlaying || isPaused) && !byline.isEmpty()) ? byline : status)
                     : timer;
             coverName = (isPlaying || isPaused)
                     ? (coverTitle.isEmpty() ? book : coverTitle)
