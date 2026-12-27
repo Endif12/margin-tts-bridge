@@ -135,6 +135,7 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     // wide variant matches the narrower (two-card) media widget aspect.
     private Bitmap wideArtBitmap;
     private String wideArtTitle = "";
+    private Bitmap wideIdleArt;
     private String cardChapter = "";
     private long lastSkipAt = 0;
     private int lastSkipDir = 0;
@@ -2088,18 +2089,50 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     // title inside the safe margins in both layouts.
     private Bitmap wideCoverFor(String title) {
         String t = title == null ? "" : title.trim();
-        if (t.isEmpty()) {
-            Bitmap icon = launcherArt();
-            if (icon != null) return icon;
-            t = "朗读桥";
-        }
         synchronized (lock) {
-            if (wideArtBitmap != null && t.equals(wideArtTitle)) return wideArtBitmap;
+            if (t.isEmpty()) {
+                if (wideIdleArt != null) return wideIdleArt;
+            } else if (wideArtBitmap != null && t.equals(wideArtTitle)) {
+                return wideArtBitmap;
+            }
         }
-        Bitmap bmp = renderCoverWide(t);
+        Bitmap bmp = t.isEmpty() ? renderIdleWideCover() : renderCoverWide(t);
         synchronized (lock) {
-            wideArtTitle = t;
-            wideArtBitmap = bmp;
+            if (t.isEmpty()) wideIdleArt = bmp;
+            else {
+                wideArtTitle = t;
+                wideArtBitmap = bmp;
+            }
+        }
+        return bmp;
+    }
+
+    // Idle / no-book artwork for the wide media card: the launcher gradient
+    // fills the whole card and the book+bookmark glyph sits complete in the
+    // centre, well inside the safe area of both the single wide card and the
+    // narrower two-card carousel (a raw square launcher bitmap got cropped).
+    private Bitmap renderIdleWideCover() {
+        final int w = 960;
+        final int h = 540;
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bg.setShader(new android.graphics.LinearGradient(
+                0, 0, w, h,
+                new int[] {Color.rgb(155, 123, 255), Color.rgb(91, 33, 182)},
+                null, android.graphics.Shader.TileMode.CLAMP));
+        canvas.drawRect(0, 0, w, h, bg);
+        try {
+            android.graphics.drawable.Drawable d = getDrawable(R.drawable.ic_launcher_foreground);
+            if (d == null) d = getDrawable(R.mipmap.ic_launcher);
+            if (d != null) {
+                int box = 420;
+                int left = (w - box) / 2;
+                int top = (h - box) / 2;
+                d.setBounds(left, top, left + box, top + box);
+                d.draw(canvas);
+            }
+        } catch (Exception ignored) {
         }
         return bmp;
     }
