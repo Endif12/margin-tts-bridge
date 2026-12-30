@@ -15,6 +15,7 @@ import android.media.AudioAttributes;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -2107,11 +2108,17 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         return bmp;
     }
 
-    // Idle / no-book artwork for the wide media card: the launcher gradient
-    // fills the whole card and the book+bookmark glyph sits complete in the
-    // centre, well inside the safe area of both the single wide card and the
-    // narrower two-card carousel (a raw square launcher bitmap got cropped).
+    // Idle / no-book artwork for the wide media card: a pre-rendered 16:9
+    // resource built from the new launcher icon (soft purple ambient
+    // background + complete icon centred in the safe area).
     private Bitmap renderIdleWideCover() {
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inScaled = false;
+            Bitmap res = BitmapFactory.decodeResource(getResources(), R.drawable.ic_idle_wide, opts);
+            if (res != null) return res;
+        } catch (Exception ignored) {
+        }
         final int w = 960;
         final int h = 540;
         Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
@@ -2119,14 +2126,13 @@ public class BridgeService extends Service implements HttpBridge.Routes {
         Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
         bg.setShader(new android.graphics.LinearGradient(
                 0, 0, w, h,
-                new int[] {Color.rgb(155, 123, 255), Color.rgb(91, 33, 182)},
+                new int[] {Color.rgb(39, 28, 60), Color.rgb(26, 18, 45)},
                 null, android.graphics.Shader.TileMode.CLAMP));
         canvas.drawRect(0, 0, w, h, bg);
         try {
-            android.graphics.drawable.Drawable d = getDrawable(R.drawable.ic_launcher_foreground);
-            if (d == null) d = getDrawable(R.mipmap.ic_launcher);
+            android.graphics.drawable.Drawable d = getDrawable(R.mipmap.ic_launcher);
             if (d != null) {
-                int box = 420;
+                int box = 300;
                 int left = (w - box) / 2;
                 int top = (h - box) / 2;
                 d.setBounds(left, top, left + box, top + box);
