@@ -2174,16 +2174,20 @@ public class BridgeService extends Service implements HttpBridge.Routes {
     }
 
     private Bitmap renderCover(String rawTitle) {
-        return renderCoverSized(rawTitle, 512, 512, 56, 240f);
+        return renderCoverSized(rawTitle, 512, 512, 56, 56, 240f);
     }
 
+    // High-res wide artwork for Android 16+'s media card. SystemUI enlarges
+    // the artwork by about 1.5x and centre-crops it, so the title is kept in
+    // the central region that stays visible after that crop (and remains
+    // crisp instead of being stretched up from a small bitmap).
     private Bitmap renderCoverWide(String rawTitle) {
-        return renderCoverSized(rawTitle, 960, 540, 64, 130f);
+        return renderCoverSized(rawTitle, 1920, 1080, 400, 310, 150f);
     }
 
-    private Bitmap renderCoverSized(String rawTitle, int w, int h, int margin, float fontCap) {
-        final int maxW = w - margin * 2;
-        final int maxH = h - margin * 2;
+    private Bitmap renderCoverSized(String rawTitle, int w, int h, int marginX, int marginY, float fontCap) {
+        final int maxW = w - marginX * 2;
+        final int maxH = h - marginY * 2;
         String t = rawTitle == null ? "" : rawTitle.trim();
         // Book-title marks are noise on a cover.
         if (t.startsWith("《") && t.endsWith("》") && t.length() > 2) {
